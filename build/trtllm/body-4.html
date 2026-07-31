@@ -1,0 +1,87 @@
+<!-- ================================================================
+     0x04 第 4 章 · 极限量化与加速
+================================================================ -->
+<section class="stage" id="c4">
+  <header class="stage-head">
+    <div class="wrap">
+      <p class="eyebrow">Chapter 4 · 0x04 · Quantization</p>
+      <h1>极限量化与加速：硬件红利的第一现场</h1>
+      <div class="stage-meta">
+        <span>建议时长 <b>1 周</b></span>
+        <span>产出 <b>能按卡型与目标给出 TRT-LLM 量化选型</b></span>
+      </div>
+    </div>
+  </header>
+
+  <div class="wrap">
+    <div class="toc">
+      <p class="toc-title">本章内容</p>
+      <ol>
+        <li><a href="#c4-1"><span class="tno">4.1</span>ModelOpt：量化的官方流水线</a></li>
+        <li><a href="#c4-2"><span class="tno">4.2</span>硬件量化阶梯：FP8 → NVFP4</a></li>
+        <li><a href="#c4-3"><span class="tno">4.3</span>投机解码与其余加速件</a></li>
+      </ol>
+    </div>
+
+    <p class="lead">量化的算法原理（GPTQ/AWQ 的数学、W/A/KV 三对象）在 <a class="xguide" href="vllm.html" data-guide="vllm" data-hash="#c4-2">vLLM 指南 §4.2</a> 已经讲透。本章讲 TRT-LLM 侧的增量：<strong>官方工具链 ModelOpt、硬件原生格式的独家首发位，以及「量化 × 编译」的化学反应</strong>——新 tensor core 格式的收益，从来都是先在这里兑现。</p>
+
+    <h2 id="c4-1"><span class="hnum">4.1</span>ModelOpt：量化的官方流水线</h2>
+    <p><a class="ref" href="https://github.com/NVIDIA/TensorRT-Model-Optimizer">TensorRT Model Optimizer</a>（nvidia-modelopt）是 NVIDIA 的统一模型优化库：量化（PTQ/QAT）、蒸馏、剪枝、投机头训练，一套 API 出多种格式。地位相当于 vLLM 生态的 llm-compressor，但覆盖格式更靠硬件前沿：</p>
+    <pre class="code"><code><span class="kw">import</span> modelopt.torch.quantization <span class="kw">as</span> mtq
+
+<span class="cm"># 校准 + 量化：一行换格式（FP8 / NVFP4 / INT4_AWQ / W4A8…）</span>
+model = mtq.quantize(model, mtq.NVFP4_DEFAULT_CFG, forward_loop=calib)
+<span class="cm"># 导出的 checkpoint 可直接被 TRT-LLM / vLLM / SGLang 加载 ——</span>
+<span class="cm"># ModelOpt 是三家共用的上游，这正是「量化生态在收敛」的证据</span></code></pre>
+    <p>值得注意的行业事实：HuggingFace 上大量 FP8/FP4 官方量化 checkpoint（含 DeepSeek、Llama 系）由 ModelOpt 产出，vLLM 与 SGLang 都能加载——<strong>工具链在上游统一，引擎在下游竞争 kernel 质量</strong>。验收方法学（任务指标 + 业务样本，勿只看困惑度）与 <a class="xguide" href="vllm.html" data-guide="vllm" data-hash="#c4-2">vLLM §4.2.3</a> 完全通用。</p>
+
+    <h2 id="c4-2"><span class="hnum">4.2</span>硬件量化阶梯：FP8 → NVFP4</h2>
+    <div class="fig">
+      <svg viewBox="0 0 680 240" role="img" aria-label="各代 NVIDIA 硬件的量化格式阶梯与相对吞吐">
+        <text x="10" y="18" class="svg-label">tensor core 精度阶梯（相对 BF16 的理论算力倍数）</text>
+        <rect x="80" y="150" width="120" height="40" rx="6" fill="var(--line)"/>
+        <text x="140" y="175" text-anchor="middle" class="svg-small">BF16 · 1×</text>
+        <text x="140" y="210" text-anchor="middle" class="svg-small">Ampere 起</text>
+        <rect x="260" y="110" width="120" height="80" rx="6" fill="var(--teal)" opacity=".8"/>
+        <text x="320" y="147" text-anchor="middle" class="svg-small" fill="#fff">FP8 · 2×</text>
+        <text x="320" y="163" text-anchor="middle" class="svg-small" fill="#fff">E4M3</text>
+        <text x="320" y="210" text-anchor="middle" class="svg-small">Hopper 起</text>
+        <rect x="440" y="70" width="120" height="120" rx="6" fill="var(--gold)" opacity=".85"/>
+        <text x="500" y="110" text-anchor="middle" class="svg-small" fill="#1A1205">NVFP4 · 4×</text>
+        <text x="500" y="126" text-anchor="middle" class="svg-small" fill="#1A1205">微缩放块格式</text>
+        <text x="500" y="142" text-anchor="middle" class="svg-small" fill="#1A1205">16 值共享 scale</text>
+        <text x="500" y="210" text-anchor="middle" class="svg-small">Blackwell 起</text>
+        <text x="10" y="234" class="svg-small">· 每代硬件把上一代的「软件量化」变成「硬件原生」：算力翻倍 + 显存减半同时兑现 —— TRT-LLM 总是首发适配</text>
+      </svg>
+      <p class="fig-cap"><b>NVFP4 是 Blackwell 的招牌：</b>4-bit 浮点 + 每 16 个值共享一个 FP8 缩放因子（微缩放/microscaling 块格式）——比 INT4 的定点量化更能容纳 outlier，精度损失显著小于上一代 4-bit 方案，而算力与显存收益全由 tensor core 硬件兑现。DeepSeek-R1 等大模型的 FP4 官方 checkpoint 已是 Blackwell 部署的标配。W4A8（权重 INT4 + 激活 FP8）则是 Hopper 上的过渡组合拳。</p>
+    </div>
+    <p>选型速查（按卡型）：<strong>Ampere</strong>（A100/A10）→ INT8 SmoothQuant / INT4-AWQ；<strong>Hopper</strong>（H100/H200）→ FP8 默认、W4A8 进阶；<strong>Blackwell</strong>（B200/GB200）→ NVFP4。每档都记得叠 KV cache 量化（FP8）。与 vLLM 的差异不在格式清单（两边高度重合），而在<strong>新格式的落地时差</strong>——Blackwell 特性在 TRT-LLM 里成熟得最早，开源引擎通常晚一到两个季度追平。</p>
+
+    <h2 id="c4-3"><span class="hnum">4.3</span>投机解码与其余加速件</h2>
+    <p>原理全在 <a class="xguide" href="vllm.html" data-guide="vllm" data-hash="#c4-1">vLLM §4.1</a>；TRT-LLM 的菜单差异：</p>
+    <ul>
+      <li><strong>草稿谱系最全的一家</strong>：独立 draft 模型（TRT-LLM 保留了这条 vLLM V1 放弃的路线）、EAGLE-3、Medusa、lookahead decoding，以及 <strong>ReDrafter</strong>（Apple 提出的 RNN 草稿头方案，TRT-LLM 是其主要落地）。</li>
+      <li><strong>与编译的化学反应</strong>：engine 流程下草稿与验证的形状提前已知，tactic 可为「一次验证 k 个 token」的批形状专门调优——投机的「验证几乎免费」在编译派手里更接近字面意义。</li>
+      <li><strong>其余清单</strong>：多 LoRA、结构化输出（guided decoding，接 xgrammar）、KV cache 卸载（GPU→CPU 分层，同 HiCache/LMCache 思路）——三家功能面持续趋同，差异看成熟度与文档。</li>
+    </ul>
+
+    <div class="notes" data-notes="c4">
+      <p class="cl-title">第 4 章 · 我的笔记</p>
+      <textarea placeholder="记下你的理解、疑问、实验数据……内容自动保存在本机浏览器，可在左侧「导出笔记」一键导出为 Markdown。"></textarea>
+    </div>
+
+    <div class="checklist" data-stage="c4">
+      <p class="cl-title">第 4 章 · 完成清单</p>
+      <label class="check-item"><input type="checkbox"><span>能说出 ModelOpt 在生态中的位置及「上游统一、下游竞争」的格局</span></label>
+      <label class="check-item"><input type="checkbox"><span>能讲清 NVFP4 的微缩放机制及它比 INT4 强在哪</span></label>
+      <label class="check-item"><input type="checkbox"><span>能按 Ampere/Hopper/Blackwell 三代卡给出量化选型</span></label>
+      <label class="check-item"><input type="checkbox"><span>能说出 TRT-LLM 投机菜单与 vLLM 的两处差异（draft 模型、ReDrafter）</span></label>
+      <label class="check-item"><input type="checkbox"><span>用 ModelOpt 量化过一个小模型并在任一引擎加载验证</span></label>
+    </div>
+
+    <div class="pager">
+      <button data-goto="c3"><small>← 0x03</small>第 3 章 · 编译与运行时</button>
+      <button class="next" data-goto="c5"><small>0x05 →</small>第 5 章 · 部署与源码地图</button>
+    </div>
+  </div>
+</section>

@@ -1,0 +1,132 @@
+<div class="shell">
+<nav class="rail" id="rail">
+  <div class="rail-logo"><b>TRT-LLM</b><span class="dot">·</span>study <span style="opacity:.6">/ study guide</span></div>
+  <a class="nav-item" id="nav-hub" href="en.html" style="text-decoration:none">
+    <span class="nav-addr">⌂</span>
+    <span><span class="nav-label">Study Hub · All guides</span></span>
+  </a>
+  <button class="nav-item active" data-goto="s-home">
+    <span class="nav-addr">0x00</span>
+    <span><span class="nav-label">Overview · Book Map</span></span>
+  </button>
+  <button class="nav-item" data-goto="c1">
+    <span class="nav-addr">0x01</span>
+    <span><span class="nav-label">Ch. 1 · Compilation Philosophy</span><span class="nav-blocks" data-blocks="c1"></span></span>
+  </button>
+  <button class="nav-item" data-goto="c2">
+    <span class="nav-addr">0x02</span>
+    <span><span class="nav-label">Ch. 2 · Hands-on, Two Flows</span><span class="nav-blocks" data-blocks="c2"></span></span>
+  </button>
+  <button class="nav-item" data-goto="c3">
+    <span class="nav-addr">0x03</span>
+    <span><span class="nav-label">Ch. 3 · Compile &amp; Runtime</span><span class="nav-blocks" data-blocks="c3"></span></span>
+  </button>
+  <button class="nav-item" data-goto="c4">
+    <span class="nav-addr">0x04</span>
+    <span><span class="nav-label">Ch. 4 · Quantization at the Limit</span><span class="nav-blocks" data-blocks="c4"></span></span>
+  </button>
+  <button class="nav-item" data-goto="c5">
+    <span class="nav-addr">0x05</span>
+    <span><span class="nav-label">Ch. 5 · Deploy &amp; Source Map</span><span class="nav-blocks" data-blocks="c5"></span></span>
+  </button>
+  <button class="nav-item" data-goto="s-refs">
+    <span class="nav-addr">0x06</span>
+    <span><span class="nav-label">Appendix · References</span></span>
+  </button>
+  <div class="theme-seg" id="lang-seg" role="group" aria-label="Language">
+    <button data-lang="zh">中文</button>
+    <button data-lang="en" class="on">EN</button>
+  </div>
+  <div class="theme-seg" id="theme-seg" role="group" aria-label="Theme">
+    <button data-theme-set="auto">Auto</button>
+    <button data-theme-set="light">Light</button>
+    <button data-theme-set="dark">Dark</button>
+  </div>
+  <div class="rail-foot">
+    Progress <span class="total" id="progress-total">0 / 25</span><br>
+    Checklists and notes are saved in this browser.
+    <div class="rail-tools">
+      <button id="btn-export">Export notes ↓</button>
+      <button id="btn-clear-progress">Clear progress</button>
+      <button id="btn-clear-all">Clear all</button>
+    </div>
+  </div>
+</nav>
+
+<main>
+
+<!-- ================================================================
+     0x00 Overview
+================================================================ -->
+<section class="stage active" id="s-home">
+  <div class="wide hero">
+    <div class="hero-grid-wrap">
+      <div>
+        <p class="eyebrow">TensorRT-LLM Study · A Five-Chapter Guide</p>
+        <h1>TensorRT-LLM:<br><span class="gold">performance, compiled</span></h1>
+        <p class="lead">vLLM and SGLang win with runtime scheduling; NVIDIA's TensorRT-LLM takes the other road: <strong>optimize at compile time</strong> — kernels raced and picked per shape, graph-level fusion, an execution plan built for one specific GPU. It is the reference ceiling for NVIDIA performance and the launchpad for FP8/FP4 hardware features. In 2025 it made a pivotal turn: <strong>the PyTorch backend became the default</strong>, trading toward flexibility while keeping its compile-time kernel edge. This guide assumes the vLLM guide and focuses on what TRT-LLM alone does.</p>
+        <div class="chips">
+          <span class="chip">Based on <b>TensorRT-LLM 1.x</b></span>
+          <span class="chip"><b>PyTorch backend</b> era</span>
+          <span class="chip">Updated <b>2026-07</b></span>
+        </div>
+      </div>
+      <div>
+        <div class="hero-grid" id="hero-grid" aria-hidden="true"></div>
+        <div class="hero-cap">kernel tactic racing · ambient animation</div>
+      </div>
+    </div>
+  </div>
+
+  <div class="wide">
+    <h2 style="margin-top:36px; border-top:none; padding-top:0">Book Map</h2>
+    <p style="max-width:48rem">Five chapters: philosophy → hands-on → the compile machinery → quantization → deployment. Runtime mechanisms shared with vLLM/SGLang (paged KV, continuous batching, speculative theory) get brief recaps with cross-links; the firepower goes to <strong>the compilation stack and hardware quantization</strong> — the parts nobody else can copy.</p>
+    <div class="map-cards">
+      <button class="map-card" data-goto="c1">
+        <span class="mc-addr">0x01 · CH.1</span>
+        <span class="mc-title">Compilation Philosophy</span>
+        <span class="mc-desc">The interpret-vs-compile spectrum, the TensorRT lineage and full ecosystem stack, the 2025 PyTorch pivot, and when to choose it.</span>
+        <span class="mc-time">3 sections · 2~3 days</span>
+      </button>
+      <button class="map-card" data-goto="c2">
+        <span class="mc-addr">0x02 · CH.2</span>
+        <span class="mc-title">Hands-on, Two Flows</span>
+        <span class="mc-desc">The LLM API and trtllm-serve; the PyTorch-backend flow vs the classic engine-build flow; key flags and trtllm-bench.</span>
+        <span class="mc-time">3 sections · 3~5 days</span>
+      </button>
+      <button class="map-card" data-goto="c3">
+        <span class="mc-addr">0x03 · CH.3</span>
+        <span class="mc-title">Compile &amp; Runtime</span>
+        <span class="mc-desc">The four-step build pipeline, the tactic-racing animation, the plugin mechanism, TRT's takes on in-flight batching and paged KV, CUDA Graphs.</span>
+        <span class="mc-time">4 sections · 1 week</span>
+      </button>
+      <button class="map-card" data-goto="c4">
+        <span class="mc-addr">0x04 · CH.4</span>
+        <span class="mc-title">Quantization at the Limit</span>
+        <span class="mc-desc">The ModelOpt toolchain, the FP8 → NVFP4 hardware ladder, the W4A8 combo, speculative options (incl. ReDrafter), benchmarking.</span>
+        <span class="mc-time">3 sections · 1 week</span>
+      </button>
+      <button class="map-card" data-goto="c5">
+        <span class="mc-addr">0x05 · CH.5</span>
+        <span class="mc-title">Deploy &amp; Source Map</span>
+        <span class="mc-desc">trtllm-serve / Triton Server / Dynamo, multi-node scale, a reading strategy for the C++/Python hybrid source, license and community.</span>
+        <span class="mc-time">3 sections · ongoing</span>
+      </button>
+      <button class="map-card" data-goto="s-refs">
+        <span class="mc-addr">0x06 · REFS</span>
+        <span class="mc-title">Appendix · References</span>
+        <span class="mc-desc">Official docs, blogs, the Dynamo/ModelOpt ecosystem, and the added glossary terms.</span>
+        <span class="mc-time">Consult anytime</span>
+      </button>
+    </div>
+
+    <div class="callout teal" style="max-width:48rem">
+      <p class="co-title">How to use this page</p>
+      <ul>
+        <li>Interactions match the other guides: animations, checklists, notes, inline comments, term tooltips, export/clear; this guide's progress is <strong>stored independently</strong>.</li>
+        <li>Prerequisite: chapters 1~4 of the <a class="xguide" href="vllm-en.html" data-guide="vllm">vLLM guide</a> (especially the roofline, the quantization family, CUDA Graphs).</li>
+        <li>Version note: baseline TensorRT-LLM 1.x (2026-07, PyTorch backend default). NVIDIA-led and fast-moving; check APIs against the <a class="ref" href="https://nvidia.github.io/TensorRT-LLM/">official docs</a> — this guide's focus (compilation philosophy, the quantization ladder) is the stable part.</li>
+      </ul>
+    </div>
+  </div>
+</section>

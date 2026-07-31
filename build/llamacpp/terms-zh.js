@@ -1,0 +1,23 @@
+var TERMS = [
+    { g: "gg", t: "ggml", d: "Georgi Gerganov 的零依赖 C 张量库——llama.cpp/whisper.cpp 的共同底座，自带 SIMD/Metal/CUDA/Vulkan 后端与全套量化类型。" },
+    { g: "gg", t: "GGUF", d: "GGML Universal Format——自描述的单文件模型格式：元数据（含 tokenizer、chat template）+ 张量表 + 页对齐数据区，为 mmap 与分发而生。" },
+    { g: "gg", t: "mmap", d: "内存映射——把文件直接映射为进程地址空间，加载即建映射（秒级），多进程共享同一份物理内存；GGUF 数据区按页对齐正是为它设计。" },
+    { g: "gg", t: "ggerganov", d: "Georgi Gerganov——ggml/llama.cpp/whisper.cpp 的作者，用一己之力点燃本地 AI 运动的保加利亚工程师，现主持 ggml.org。" },
+    { g: "q", t: "K-quant", d: "2023 年中引入的第二代量化：256 权重超块内 8 个子块，子块 scale 再被 6-bit 量化（scale 的 scale）——同位宽下精度显著更高；_S/_M/_L 是混合精度档位。" },
+    { g: "q", t: "i-quants", d: "第三代极限压缩量化（IQ 前缀）：码本/格点向量量化思想 + 通常配合 imatrix，把 2~3 bit 做到可用；解码稍慢于 K 系。" },
+    { g: "q", t: "imatrix", d: "importance matrix——用代表性文本统计各权重的激活加权重要性，量化时优先保护重要权重；思想与 AWQ 同源，低位宽收益显著。" },
+    { g: "q", t: "困惑度", d: "perplexity——语言模型对文本的平均惊讶程度；llama-perplexity 工具是量化质量的标准烟雾测试，但硬验收要靠真实任务样本。" },
+    { g: "sys", t: "SIMD", d: "Single Instruction Multiple Data——一条指令同时处理多个数据的 CPU 向量指令；llama.cpp 的 CPU 路径靠它把量化解码与乘加融合到极致。" },
+    { g: "sys", t: "AVX", d: "x86 的 SIMD 指令集家族（AVX2/AVX-512）——Intel/AMD CPU 上的向量算力来源，构建时自动检测。" },
+    { g: "sys", t: "NEON", d: "ARM 的 SIMD 指令集——Apple Silicon 与手机芯片上的向量算力来源。" },
+    { g: "sys", t: "Metal", d: "Apple 的 GPU 编程框架——llama.cpp 在 Mac 上的默认后端；统一内存架构让 CPU/GPU 共享权重、无搬运边界。" },
+    { g: "sys", t: "Vulkan", d: "跨厂商的底层图形/计算 API——llama.cpp 用它覆盖 AMD/Intel/移动 GPU，「任何机器」承诺的关键一块。" },
+    { g: "sys", t: "context shift", d: "上下文写满时丢弃最旧 token 的 KV 并整体平移的机制——长对话不必重算全文；服务端引擎通常用抢占重算替代。" },
+    { g: "sys", t: "slot", d: "llama-server 的并发单元——每个 slot 持有一段上下文预算，请求间做 continuous batching 与公共前缀 KV 复用。" },
+    { g: "sys", t: "GBNF", d: "GGML BNF——llama.cpp 的语法约束解码格式：用 BNF 定义合法输出，逐 token 屏蔽非法选项；结构化输出的鼻祖实现。" },
+    { g: "eco", t: "Ollama", d: "最流行的 llama.cpp 封装：Go 外壳提供模型仓库（ollama pull）、Modelfile 打包与常驻服务；推理内核即 llama.cpp/ggml。" },
+    { g: "eco", t: "Modelfile", d: "Ollama 的模型打包描述文件——指定基础 GGUF、chat 模板、默认参数，类似 Dockerfile 之于镜像。" },
+    { g: "eco", t: "LM Studio", d: "桌面端本地模型 GUI（闭源免费）——引擎同为 llama.cpp，主打图形化模型管理与聊天界面。" },
+    { g: "eco", t: "llamafile", d: "Mozilla 的单文件发行方案——把 llama.cpp 与 GGUF 打进一个跨平台可执行文件，双击即用。" },
+    { g: "eco", t: "MCP", d: "Model Context Protocol——Anthropic 提出的模型-工具连接协议；llama-server 的 WebUI 已是 MCP host，本地模型可调用外部工具。" }
+  ];

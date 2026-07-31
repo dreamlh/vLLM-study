@@ -1,0 +1,191 @@
+<!-- ================================================================
+     0x02 Chapter 2 · Hands On
+================================================================ -->
+<section class="stage" id="c2">
+  <header class="stage-head">
+    <div class="wrap">
+      <p class="eyebrow">Chapter 2 · 0x02 · Hands On</p>
+      <h1>Hands on: building quantified intuition</h1>
+      <div class="stage-meta">
+        <span>Suggested time <b>1~2 weeks</b></span>
+        <span>Outcome <b>your own deployment &amp; benchmarking notebook</b></span>
+      </div>
+    </div>
+  </header>
+
+  <div class="wrap">
+    <div class="toc">
+      <p class="toc-title">In this chapter</p>
+      <ol>
+        <li><a href="#c2-1"><span class="tno">2.1</span>Installation and hardware</a></li>
+        <li><a href="#c2-2"><span class="tno">2.2</span>The offline API and SamplingParams in depth</a></li>
+        <li><a href="#c2-3"><span class="tno">2.3</span>The OpenAI-compatible server, feature by feature</a></li>
+        <li><a href="#c2-4"><span class="tno">2.4</span>Key flags, one by one</a></li>
+        <li><a href="#c2-5"><span class="tno">2.5</span>Benchmarking: four metrics and the load-latency curve</a></li>
+        <li><a href="#c2-6"><span class="tno">2.6</span>Observability: reading vLLM's mind</a></li>
+      </ol>
+    </div>
+
+    <p class="lead">The goal of this chapter is <strong>quantified intuition</strong>: run both usage modes, touch every major feature, and do one serious benchmark. For each experiment, write down "what I changed → how throughput / memory / latency moved" — Chapters 3 and 4 will keep returning to this notebook to confirm the theory.</p>
+
+    <h2 id="c2-1"><span class="hnum">2.1</span>Installation and hardware</h2>
+    <p class="code-cap">shell · uv is the recommended way to set up an isolated env</p>
+    <pre class="code"><code><span class="cm"># uv is what the vLLM docs recommend; dependency resolution in seconds</span>
+uv venv --python 3.12 &amp;&amp; source .venv/bin/activate
+uv pip install vllm
+
+<span class="cm"># or the official Docker image (recommended in production; CUDA deps bundled)</span>
+docker run --gpus all -p 8000:8000 vllm/vllm-openai:latest \
+  --model Qwen/Qwen2.5-7B-Instruct</code></pre>
+    <div class="callout">
+      <p class="co-title">Hardware prerequisites</p>
+      <p>vLLM's home turf is <strong>Linux + NVIDIA GPUs</strong> (CUDA 12.x), with official support for AMD ROCm, Google TPU, Intel XPU/Gaudi, and active community backends (Huawei Ascend via vllm-ascend, etc.). On macOS there is only a limited CPU backend — enough to smoke-test the API, not to measure real performance. Do this chapter on a cloud GPU: a single 24GB RTX 4090 / A10 handles 7B models, and hourly spot instances are plenty. Models download from HuggingFace.</p>
+    </div>
+
+    <h2 id="c2-2"><span class="hnum">2.2</span>The offline API and SamplingParams in depth</h2>
+    <p>vLLM comes in two shapes: <strong>offline batch inference</strong> (the <code>LLM</code> class — evals, data synthesis, RL rollouts) and <strong>online serving</strong> (<code>vllm serve</code>). Start offline:</p>
+    <p class="code-cap">python · offline_infer.py</p>
+    <pre class="code"><code><span class="kw">from</span> vllm <span class="kw">import</span> LLM, SamplingParams
+
+<span class="cm"># first run downloads the weights; a 0.5B model even runs on CPU</span>
+llm = LLM(model=<span class="st">"Qwen/Qwen2.5-0.5B-Instruct"</span>)
+
+params = SamplingParams(temperature=<span class="st">0.7</span>, top_p=<span class="st">0.9</span>, max_tokens=<span class="st">256</span>)
+
+<span class="cm"># generate() is raw completion; chat() applies the model's chat template</span>
+outs = llm.chat([{<span class="st">"role"</span>: <span class="st">"user"</span>, <span class="st">"content"</span>: <span class="st">"Explain the KV cache in one sentence"</span>}], params)
+print(outs[0].outputs[0].text)</code></pre>
+    <p>The first thing worth noticing: the startup log prints <code>GPU KV cache size: ... tokens</code> — after loading weights, vLLM runs a <strong>memory profiling pass</strong> and pre-allocates all remaining GPU memory as the KV-cache block pool. That "how many tokens can I hold" number determines your concurrency; everything in Chapter 3 happens inside this pool.</p>
+
+    <h3><span class="h3num">2.2.1</span>SamplingParams: what each field controls</h3>
+    <div class="table-scroll">
+      <table>
+        <thead><tr><th>Field</th><th>What it does</th><th>Worth knowing</th></tr></thead>
+        <tbody>
+          <tr><td><code>temperature</code></td><td>divides logits by T before softmax; controls randomness</td><td>0 = greedy decoding (reproducible); &gt;1 more diverse. Use 0 for evals, 0.7~1.0 for creative tasks</td></tr>
+          <tr><td><code>top_p</code> / <code>top_k</code></td><td>nucleus / truncation sampling</td><td>stacks with temperature; top_p truncates by cumulative probability, more robust to long tails</td></tr>
+          <tr><td><code>max_tokens</code></td><td>generation cap</td><td>feeds the scheduler's memory estimates — don't blindly set huge values</td></tr>
+          <tr><td><code>stop</code> / <code>stop_token_ids</code></td><td>stop strings / stop tokens</td><td>stop-string matching happens after detokenization (API process) and can span token boundaries</td></tr>
+          <tr><td><code>n</code></td><td>n samples per prompt</td><td>the n sequences share the prompt's KV (copy-on-write fork) — cheaper than sending n requests</td></tr>
+          <tr><td><code>logprobs</code></td><td>return per-step top-k log-probs</td><td>common for evals and RLHF; inflates response size</td></tr>
+          <tr><td><code>seed</code></td><td>per-request random seed</td><td>same seed + same batch environment → reproducible sampling</td></tr>
+          <tr><td><code>presence_penalty</code> etc.</td><td>the repetition-penalty family</td><td>frequency / presence / repetition flavors, applied to logits</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <details class="deep">
+      <summary>Deep dive: where does sampling happen? The full logits → token path</summary>
+      <div class="deep-body">
+        <p>The model's forward pass outputs logits for each request's final position (shape <code>[batch, vocab]</code>, vocab ≈ 150k). vLLM's <strong>Sampler</strong> applies, on GPU and in order: repetition penalties → temperature scaling → top-k/top-p filtering → probabilistic sampling (or argmax). Each request can carry different sampling parameters, so this step is "row-heterogeneous" — V1 uses tensorized tricks to batch requests with different parameters without Python loops. Chapter 5's read of <code>gpu_model_runner.py</code> shows the implementation; structured output (§2.3.2) also applies its grammar bitmask to logits right before this step.</p>
+      </div>
+    </details>
+
+    <h2 id="c2-3"><span class="hnum">2.3</span>The OpenAI-compatible server, feature by feature</h2>
+    <p class="code-cap">shell · server</p>
+    <pre class="code"><code>vllm serve Qwen/Qwen2.5-7B-Instruct \
+  --max-model-len <span class="st">8192</span> \
+  --gpu-memory-utilization <span class="st">0.90</span></code></pre>
+    <p class="code-cap">python · client — any OpenAI SDK works as-is</p>
+    <pre class="code"><code><span class="kw">from</span> openai <span class="kw">import</span> OpenAI
+
+client = OpenAI(base_url=<span class="st">"http://localhost:8000/v1"</span>, api_key=<span class="st">"EMPTY"</span>)
+stream = client.chat.completions.create(
+    model=<span class="st">"Qwen/Qwen2.5-7B-Instruct"</span>,
+    messages=[{<span class="st">"role"</span>: <span class="st">"user"</span>, <span class="st">"content"</span>: <span class="st">"Explain PagedAttention"</span>}],
+    stream=<span class="kw">True</span>,
+)
+<span class="kw">for</span> chunk <span class="kw">in</span> stream:
+    print(chunk.choices[0].delta.content <span class="kw">or</span> <span class="st">""</span>, end=<span class="st">""</span>)</code></pre>
+    <p>Open <code>http://localhost:8000/docs</code> for the full API surface: <code>/v1/chat/completions</code>, <code>/v1/completions</code>, <code>/v1/embeddings</code> (embedding models), <code>/v1/models</code>, <code>/metrics</code>, and more. The following four capabilities matter most in production — run each once:</p>
+
+    <h3><span class="h3num">2.3.1</span>Chat templates and multi-turn conversations</h3>
+    <p>When the chat endpoint receives a messages array, the server renders it through the model's own <strong>chat template</strong> (a Jinja template shipped in the tokenizer config) into one text sequence with special tokens. The important realization: <strong>a multi-turn conversation resends the whole history every time</strong> — which is why Chapter 3's prefix caching pays off so massively for chat workloads (the history's KV all hits the cache). Override with <code>--chat-template</code>; debug with the <code>/tokenize</code> endpoint to inspect the final token sequence.</p>
+
+    <h3><span class="h3num">2.3.2</span>Structured outputs</h3>
+    <p>Constrain the model to emit only JSON Schema / regex / grammar-conforming text. vLLM V1 implements this as <strong>grammar-constrained decoding</strong>: a backend (default <a class="ref" href="https://github.com/mlc-ai/xgrammar">xgrammar</a>; guidance is also supported) compiles the schema into an automaton and, at every decode step, produces a <strong>bitmask</strong> that sets illegal tokens' logits to −inf — output is 100% valid by construction, at near-zero cost. Use <code>response_format={"type": "json_schema", ...}</code> or the vLLM extensions <code>guided_json</code> / <code>guided_regex</code> / <code>guided_choice</code>.</p>
+
+    <h3><span class="h3num">2.3.3</span>Tool calling and reasoning models</h3>
+    <p>Pass <code>tools=[...]</code> for OpenAI-style function calling; the server needs <code>--enable-auto-tool-choice</code> plus a model-specific <code>--tool-call-parser</code> (hermes, llama3_json, …) — every model family formats tool calls differently, and the parser turns raw output back into structured tool_calls. Likewise, reasoning models such as DeepSeek-R1 / Qwen3 need a <code>--reasoning-parser</code> to split the <code>&lt;think&gt;</code> section into the response's <code>reasoning_content</code> field.</p>
+
+    <h3><span class="h3num">2.3.4</span>Multimodal and multi-LoRA</h3>
+    <ul>
+      <li><strong>Multimodal</strong>: serve Qwen2.5-VL and friends directly; pass <code>image_url</code> in chat messages. V1 treats multimodality seriously: vision-encoder outputs get a dedicated <strong>encoder cache</strong>, and image content participates in prefix-cache hashing — repeated requests with the same image never re-run the encoder.</li>
+      <li><strong>Multi-LoRA</strong>: <code>--enable-lora --lora-modules name=path</code> mounts several LoRA adapters at once, selected per request by model name; underneath, Punica-style grouped kernels (SGMV) let requests using different adapters run in the same batch — the "one base model + a hundred custom heads" multi-tenant pattern.</li>
+    </ul>
+
+    <h2 id="c2-4"><span class="hnum">2.4</span>Key flags, one by one</h2>
+    <p>Change one flag, benchmark once, watch throughput / memory / latency respond — worth more than ten articles:</p>
+    <div class="table-scroll">
+      <table>
+        <thead><tr><th>Flag</th><th>What it does</th><th>Suggested experiment</th></tr></thead>
+        <tbody>
+          <tr><td><code>--gpu-memory-utilization</code></td><td>fraction of GPU memory vLLM may use (default 0.9); what's left after weights and activations all becomes KV cache</td><td>set 0.5 and watch the KV capacity drop in the startup log; note it's a fraction, not a cap — lower it when sharing the GPU</td></tr>
+          <tr><td><code>--max-model-len</code></td><td>max context per request (prompt + output)</td><td>raise it until it won't fit and read the error — learn its memory arithmetic; long-context models often need this lowered to boot</td></tr>
+          <tr><td><code>--max-num-seqs</code></td><td>max concurrent requests per step</td><td>set 1 and compare throughput — that's the world without batching; the default is rarely the bottleneck</td></tr>
+          <tr><td><code>--max-num-batched-tokens</code></td><td>the per-step token budget; chunked prefill's knife</td><td>shrink it (e.g. 512) and watch TTFT and ITL trade places; §3.5 explains the mechanism</td></tr>
+          <tr><td><code>--tensor-parallel-size</code></td><td>TP width; shards weights and KV cache</td><td>compare TP=1/2/4 latency and throughput on a multi-GPU box; KV-head count must divide evenly</td></tr>
+          <tr><td><code>--kv-cache-dtype fp8</code></td><td>store KV cache in FP8; capacity doubles</td><td>verify against the §1.2 calculator; check quality on long-context tasks</td></tr>
+          <tr><td><code>--no-enable-prefix-caching</code></td><td>prefix caching is <strong>on by default</strong> in V1; this turns it off for comparison</td><td>benchmark the same system prompt twice with it on vs off; compare TTFT</td></tr>
+          <tr><td><code>--enforce-eager</code></td><td>disable CUDA Graphs and compilation; pure eager execution</td><td>compare small-batch decode ITL — feel §4.4's CPU overhead directly; also the first switch when debugging crashes</td></tr>
+          <tr><td><code>--speculative-config</code></td><td>enable speculative decoding (§4.1)</td><td>measure ITL gains at low concurrency; watch the gains vanish under load</td></tr>
+          <tr><td><code>--quantization</code> / quantized checkpoints</td><td>load quantized models (usually auto-detected)</td><td>benchmark the same model FP16 vs FP8 vs AWQ (§4.2)</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h2 id="c2-5"><span class="hnum">2.5</span>Benchmarking: four metrics and the load-latency curve</h2>
+    <p class="code-cap">shell · vllm bench — the built-in benchmarking trio</p>
+    <pre class="code"><code><span class="cm"># online: 200 requests at 8 req/s Poisson arrivals against a running server</span>
+vllm bench serve --model Qwen/Qwen2.5-7B-Instruct \
+  --num-prompts <span class="st">200</span> --request-rate <span class="st">8</span>
+
+<span class="cm"># the other two modes: offline max throughput / single-request latency</span>
+vllm bench throughput --model ... --input-len <span class="st">1024</span> --output-len <span class="st">256</span>
+vllm bench latency --model ... --batch-size <span class="st">1</span></code></pre>
+    <p>Reading the results takes four words that the whole rest of this guide revolves around:</p>
+    <div class="compare-grid">
+      <div class="mini-card"><div class="mc-k">TTFT</div><b>Time To First Token</b><p>Request sent → first token back. Queueing + prefill; the key to interactive feel.</p></div>
+      <div class="mini-card"><div class="mc-k">ITL / TPOT</div><b>Inter-Token Latency</b><p>Gap between subsequent tokens — the "typing speed". Set by decode step time.</p></div>
+      <div class="mini-card"><div class="mc-k">Throughput</div><b>System throughput</b><p>Tokens/s across the system (distinguish output tok/s vs total tok/s). The cost view.</p></div>
+      <div class="mini-card"><div class="mc-k">Goodput</div><b>Useful throughput</b><p>Throughput <em>while meeting the latency SLO</em> (e.g. TTFT&lt;1s, ITL&lt;50ms). What production actually optimizes.</p></div>
+    </div>
+    <p><strong>Methodology</strong>: throughput and latency are fundamentally at odds — bigger batches raise throughput and make everyone wait longer; every scheduling knob just picks a point on that curve. The disciplined procedure: fix model and dataset (ShareGPT or a distribution shaped like your traffic), <strong>sweep <code>--request-rate</code> from low to high</strong>, record P50/P99 TTFT and ITL at each point, and plot the load-latency curve; the knee — where latency takes off — is that configuration's capacity. Report P99, not just means: the tail is the user experience.</p>
+
+    <h2 id="c2-6"><span class="hnum">2.6</span>Observability: reading vLLM's mind</h2>
+    <p>The <code>/metrics</code> endpoint exposes Prometheus metrics; production pairs it with a Grafana dashboard (official templates exist). The ones worth watching while learning:</p>
+    <div class="table-scroll">
+      <table>
+        <thead><tr><th>Metric</th><th>Meaning</th><th>What it's telling you</th></tr></thead>
+        <tbody>
+          <tr><td><code>vllm:num_requests_running</code></td><td>requests in the current batch</td><td>actual concurrency; pinned at max_num_seqs → time to scale</td></tr>
+          <tr><td><code>vllm:num_requests_waiting</code></td><td>queued requests</td><td>persistently &gt;0 = overloaded; TTFT is degrading</td></tr>
+          <tr><td><code>vllm:gpu_cache_usage_perc</code></td><td>KV block-pool usage</td><td>near 100% → preemptions incoming (§3.4)</td></tr>
+          <tr><td><code>vllm:prefix_cache_hit_rate</code></td><td>prefix-cache hit rate</td><td>should be high for chat traffic; if low, inspect your prompt structure</td></tr>
+          <tr><td><code>vllm:time_to_first_token_seconds</code></td><td>TTFT histogram</td><td>the data source for SLO alerts</td></tr>
+          <tr><td><code>vllm:num_preemptions_total</code></td><td>cumulative preemptions</td><td>frequent preemption = KV cache too small; big performance loss (§3.4)</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p>On the logging side, <code>VLLM_LOGGING_LEVEL=DEBUG</code> reveals scheduling details; the startup config snapshot (chosen attention backend, compile mode, KV capacity) deserves a line-by-line read — each line maps to a mechanism in a later chapter.</p>
+
+    <div class="notes" data-notes="c2">
+      <p class="cl-title">Chapter 2 · My notes</p>
+      <textarea placeholder="Your takeaways, questions, experiment data… auto-saved in this browser; export everything as Markdown from the sidebar."></textarea>
+    </div>
+
+    <div class="checklist" data-stage="c2">
+      <p class="cl-title">Chapter 2 · Checklist</p>
+      <label class="check-item"><input type="checkbox"><span>Ran offline chat() inference; can explain where the startup log's KV capacity comes from</span></label>
+      <label class="check-item"><input type="checkbox"><span>Launched vllm serve and streamed a response through the OpenAI SDK</span></label>
+      <label class="check-item"><input type="checkbox"><span>Ran structured output (JSON Schema) and tool calling once each</span></label>
+      <label class="check-item"><input type="checkbox"><span>Did the "change one, measure one" experiment for at least 5 flags in §2.4</span></label>
+      <label class="check-item"><input type="checkbox"><span>Swept request-rate into a load-latency curve and found the capacity knee</span></label>
+      <label class="check-item"><input type="checkbox"><span>Wrote the deployment notebook: flag → throughput/memory/latency records</span></label>
+    </div>
+
+    <div class="pager">
+      <button data-goto="c1"><small>← 0x01</small>Ch. 1 · Prerequisites</button>
+      <button class="next" data-goto="c3"><small>0x03 →</small>Ch. 3 · Memory &amp; Scheduling</button>
+    </div>
+  </div>
+</section>

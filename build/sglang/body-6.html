@@ -1,0 +1,137 @@
+<!-- ================================================================
+     0x06 第 6 章 · 大规模与生态
+================================================================ -->
+<section class="stage" id="c6">
+  <header class="stage-head">
+    <div class="wrap">
+      <p class="eyebrow">Chapter 6 · 0x06 · Scale &amp; Ecosystem</p>
+      <h1>大规模与生态：从单机到十万卡</h1>
+      <div class="stage-meta">
+        <span>建议时长 <b>长期</b></span>
+        <span>产出 <b>能讲清 SGLang 版 DeepSeek 部署的三层结构</b></span>
+      </div>
+    </div>
+  </header>
+
+  <div class="wrap">
+    <div class="toc">
+      <p class="toc-title">本章内容</p>
+      <ol>
+        <li><a href="#c6-1"><span class="tno">6.1</span>复刻 DeepSeek：DP attention + 大规模 EP</a></li>
+        <li><a href="#c6-2"><span class="tno">6.2</span>PD 分离与 cache-aware 路由</a></li>
+        <li><a href="#c6-3"><span class="tno">6.3</span>HiCache：把树伸到 CPU 与存储</a></li>
+        <li><a href="#c6-4"><span class="tno">6.4</span>生态、对照总表与参与</a></li>
+      </ol>
+    </div>
+
+    <p class="lead">SGLang 在大规模侧的名片，是 2025 年那篇<strong>公开复刻 DeepSeek 推理系统</strong>的博客：96 张 H100 上把 DeepSeek-V3 跑出接近官方公布的吞吐成本。本章以这套部署为主线——它把前几章的所有机制串成了一个真实系统。并行策略的理论（TP/PP/EP/DP 通信账）见 <a class="xguide" href="vllm.html" data-guide="vllm" data-hash="#c6-2">vLLM 指南 §6.2</a>，此处只讲 SGLang 的落地形态。</p>
+
+    <h2 id="c6-1"><span class="hnum">6.1</span>复刻 DeepSeek：DP attention + 大规模 EP</h2>
+    <p>DeepSeek 类模型（MLA + 数百专家的 MoE）的标准并行形态——<strong>attention 走 DP、专家走大规模 EP</strong>——SGLang 是最早完整落地并公开细节的开源引擎（<a class="ref" href="https://lmsys.org/blog/2025-05-05-large-scale-ep/">官方博客</a>）。三个关键件：</p>
+    <ul>
+      <li><strong>DP attention</strong>：MLA 的 latent KV 没有 head 维可切（原理见 <a class="xguide" href="vllm.html" data-guide="vllm" data-hash="#c6-2">vLLM §6.2 深入块</a>），每个 DP rank 独立服务不同请求、各持自己的 radix tree；<code>--enable-dp-attention</code> 开启。</li>
+      <li><strong>大规模 EP</strong>：专家散布全集群，dispatch/combine 走 <strong>DeepEP</strong> 通信 kernel（prefill 用 normal 模式、decode 用低延迟模式）；热专家靠 <strong>EPLB</strong> 复制再平衡——负载画像每隔一段时间重算专家放置。</li>
+      <li><strong>两批重叠（two-batch overlap）</strong>：EP 的 All-to-All 通信期间 GPU 会闲——把 batch 拆成两个 micro-batch 交错执行，一个在通信时另一个在计算，通信被藏进计算影子里。这是 overlap 思想（3.1）在通信维度的续集。</li>
+    </ul>
+    <p>这套部署的成绩（每节点输出吞吐、每百万 token 成本）与 DeepSeek 官方披露同量级，把「论文里的推理系统」变成了人人可复刻的开源配置——也是 SGLang 在 MoE 时代声望的来源。<strong>学习姿势</strong>：不必真有 96 张卡，读懂博客里每个配置项对应本指南哪一章的机制，就是最好的综合复习。</p>
+
+    <h2 id="c6-2"><span class="hnum">6.2</span>PD 分离与 cache-aware 路由</h2>
+    <ul>
+      <li><strong>PD 分离</strong>：动机与架构同 <a class="xguide" href="vllm.html" data-guide="vllm" data-hash="#c6-3">vLLM §6.3</a>（prefill/decode 干扰、SLO 分治）；SGLang 的 KV 传输后端接 <strong>Mooncake / NIXL</strong>，`srt/disaggregation/` 里是传输编排。DeepSeek 复刻部署即为 PD 分离形态（prefill 组与 decode 组独立扩缩）。</li>
+      <li><strong>sglang-router</strong>：Rust 实现的 DP 路由器，核心是把第 2 章的 cache-aware 思想抬到集群层——路由器为每个副本维护<strong>近似的前缀树视图</strong>，新请求发给「树上匹配最深」的副本（弱亲和时退化为负载均衡）。对比 vLLM 生态把前缀亲和交给外部网关（llm-d 等），SGLang 官方自带这一层。</li>
+    </ul>
+
+    <h2 id="c6-3"><span class="hnum">6.3</span>HiCache：把树伸到 CPU 与存储</h2>
+    <p>GPU 显存里的 radix tree 逐出的 KV 就丢了；<strong>HiCache</strong>（hierarchical cache）把逐出改成<strong>降级</strong>：GPU → CPU 内存 → 本地/远端存储三层，树的节点标注「KV 此刻在哪层」，命中冷层时异步搬回 GPU。多轮对话隔了几分钟回来、长文档反复被引用这类「温前缀」场景收益显著。与 vLLM 生态的 LMCache（<a class="xguide" href="vllm.html" data-guide="vllm" data-hash="#c6-3">§6.3</a>）定位相同——分层 KV 已是两家共识，差别只在与树/表结构的耦合方式。<code>--enable-hierarchical-cache</code> 开启。</p>
+
+    <h2 id="c6-4"><span class="hnum">6.4</span>生态、对照总表与参与</h2>
+    <div class="table-scroll">
+      <table>
+        <thead><tr><th>维度</th><th>SGLang</th><th>vLLM</th></tr></thead>
+        <tbody>
+          <tr><td>前缀缓存</td><td>radix tree · token 级 · cache-aware 调度</td><td>哈希链 · 块级 · 零开销</td></tr>
+          <tr><td>调度</td><td>overlap（先行者）· LPM</td><td>V1 统一 token 预算 · async 化（后至）</td></tr>
+          <tr><td>结构化输出</td><td>压缩 FSM + jump-forward（先行者）</td><td>xgrammar bitmask</td></tr>
+          <tr><td>投机解码</td><td>EAGLE 系为主 + SpecForge 训练</td><td>ngram/EAGLE/Medusa/MTP 全谱</td></tr>
+          <tr><td>MoE 大规模</td><td>DeepSeek 复刻的公开标杆</td><td>EP/DP 支持齐全，节奏稍后</td></tr>
+          <tr><td>DP 路由</td><td>官方 Rust router（cache-aware）</td><td>交给生态（llm-d/production-stack）</td></tr>
+          <tr><td>模型/硬件覆盖 · 文档生态</td><td>主流模型全，广度稍逊</td><td>最广（日 0 支持常态）</td></tr>
+          <tr><td>编程接口</td><td>OpenAI + 原生 /generate + <strong>DSL</strong></td><td>OpenAI + LLM 类</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p><strong>参与社区</strong>：仓库 <a class="ref" href="https://github.com/sgl-project/sglang">sgl-project/sglang</a>，路线图以季度 issue 公示（搜 "Development Roadmap"）；good first issue 的入门路径与 <a class="xguide" href="vllm.html" data-guide="vllm" data-hash="#c6-6">vLLM §6.6</a> 相同；LMSYS 博客是设计动机的第一手来源。代码库比 vLLM 小一圈、层次直白，很多人反馈「读 SGLang 比读 vLLM 快进入状态」——把它当第二个精读对象正合适。</p>
+
+    <div class="notes" data-notes="c6">
+      <p class="cl-title">第 6 章 · 我的笔记</p>
+      <textarea placeholder="记下你的理解、疑问、实验数据……内容自动保存在本机浏览器，可在左侧「导出笔记」一键导出为 Markdown。"></textarea>
+    </div>
+
+    <div class="checklist" data-stage="c6">
+      <p class="cl-title">第 6 章 · 完成清单</p>
+      <label class="check-item"><input type="checkbox"><span>能画出 DeepSeek 复刻部署的三层结构（DP attention / EP / PD 分离）</span></label>
+      <label class="check-item"><input type="checkbox"><span>能解释 two-batch overlap 藏的是哪段时间</span></label>
+      <label class="check-item"><input type="checkbox"><span>能说出 cache-aware 路由与引擎内 LPM 调度的关系</span></label>
+      <label class="check-item"><input type="checkbox"><span>能讲清 HiCache 的三层降级与命中回迁</span></label>
+      <label class="check-item"><input type="checkbox"><span>读完大规模 EP 博客，把每个配置项映射回本指南章节</span></label>
+    </div>
+
+    <div class="pager">
+      <button data-goto="c5"><small>← 0x05</small>第 5 章 · 源码结构</button>
+      <button class="next" data-goto="s-refs"><small>0x07 →</small>附录 · 资料清单</button>
+    </div>
+  </div>
+</section>
+
+<!-- ================================================================
+     0x07 附录 · 资料清单
+================================================================ -->
+<section class="stage" id="s-refs">
+  <header class="stage-head">
+    <div class="wrap">
+      <p class="eyebrow">Appendix · 0x07 · References</p>
+      <h1>资料清单</h1>
+      <div class="stage-meta"><span>★ 数量代表优先级 · 按章节排序</span></div>
+    </div>
+  </header>
+
+  <div class="wrap">
+    <h2 style="border-top:none; padding-top:0">论文与博客</h2>
+    <div class="table-scroll">
+      <table>
+        <thead><tr><th>资料</th><th>主题</th><th>章节</th><th>优先级</th></tr></thead>
+        <tbody>
+          <tr><td><a class="ref" href="https://arxiv.org/abs/2312.07104">SGLang 论文（NeurIPS 2024）</a></td><td>RadixAttention + 压缩 FSM + DSL，全书总纲</td><td>2/3/4</td><td>★★★</td></tr>
+          <tr><td><a class="ref" href="https://lmsys.org/blog/2025-05-05-large-scale-ep/">大规模 EP 复刻 DeepSeek 博客</a></td><td>96 卡 DeepSeek-V3 部署全配置</td><td>6</td><td>★★★</td></tr>
+          <tr><td><a class="ref" href="https://lmsys.org/blog/2024-12-04-sglang-v0-4/">SGLang v0.4 博客</a></td><td>zero-overhead 调度、cache-aware DP router</td><td>3/6</td><td>★★☆</td></tr>
+          <tr><td><a class="ref" href="https://arxiv.org/abs/2401.15077">EAGLE</a> / <a class="ref" href="https://arxiv.org/abs/2503.01840">EAGLE-3</a></td><td>SGLang 主打的投机路线（详见 vLLM 指南 §4.1）</td><td>3</td><td>★★☆</td></tr>
+          <tr><td><a class="ref" href="https://arxiv.org/abs/2407.00079">Mooncake</a></td><td>PD 分离与 KV 传输（详见 vLLM 指南 §6.3）</td><td>6</td><td>★☆☆</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h2>官方文档与代码</h2>
+    <ul>
+      <li><a class="ref" href="https://docs.sglang.ai">docs.sglang.ai</a> —— 总入口：Server Arguments、Attention Backend、Speculative Decoding、Router 各专页。★★★</li>
+      <li><a class="ref" href="https://github.com/sgl-project/sglang">github.com/sgl-project/sglang</a> —— 源码、季度路线图 issue、设计讨论。★★★</li>
+      <li><a class="ref" href="https://lmsys.org/blog/">lmsys.org/blog</a> —— 每个大特性的动机与实测，SGLang 版的「必读博客集」。★★★</li>
+    </ul>
+
+    <h2>与 vLLM 指南共用的基础</h2>
+    <p>推理物理直觉、GPU 体系结构、分页 KV、continuous batching、量化谱系、投机解码原理、并行通信账——全部在 <a class="xguide" href="vllm.html" data-guide="vllm">vLLM 指南</a>，本指南不重复收录。建议的阅读闭环：vLLM 指南全书 → 本指南 → 回到 vLLM 指南 §6.5 重读「RadixAttention vs 哈希链」深入块，此时你会读出完全不同的层次。</p>
+
+    <h2>术语表</h2>
+    <p>正文里带<span class="term" data-tip="就像这样——鼠标悬停（或点击）即可看到解释。">虚线下划线</span>的词可悬停查看解释；此处为本指南新增术语的汇总（与 vLLM 指南共用的术语在其附录）。</p>
+    <div id="glossary"></div>
+
+    <div class="callout">
+      <p class="co-title">保持更新的姿势</p>
+      <p>SGLang 与 vLLM 同处高速迭代期（2026-07 为 v0.5.x）。盯两处：LMSYS 博客的特性发布文与仓库的季度路线图 issue。核心机制（radix cache、overlap、EP 体系、router）已稳定，参数名以当版本 <code>--help</code> 为准。</p>
+    </div>
+
+    <div class="pager">
+      <button data-goto="c6"><small>← 0x06</small>第 6 章 · 大规模与生态</button>
+      <button class="next" data-goto="s-home"><small>0x00 →</small>回到导览</button>
+    </div>
+  </div>
+</section>

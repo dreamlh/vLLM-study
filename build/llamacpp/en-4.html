@@ -1,0 +1,87 @@
+<!-- ================================================================
+     0x04 Chapter 4 · The Runtime
+================================================================ -->
+<section class="stage" id="c4">
+  <header class="stage-head">
+    <div class="wrap">
+      <p class="eyebrow">Chapter 4 · 0x04 · Runtime</p>
+      <h1>The runtime: one compute graph across all hardware</h1>
+      <div class="stage-meta">
+        <span>Suggested time <b>1 week</b></span>
+        <span>Outcome <b>explain -ngl and tune this machine well</b></span>
+      </div>
+    </div>
+  </header>
+
+  <div class="wrap">
+    <div class="toc">
+      <p class="toc-title">In this chapter</p>
+      <ol>
+        <li><a href="#c4-1"><span class="tno">4.1</span>The ggml compute graph and backend abstraction</a></li>
+        <li><a href="#c4-2"><span class="tno">4.2</span>The CPU's dignity: SIMD and threads</a></li>
+        <li><a href="#c4-3"><span class="tno">4.3</span>Layer offloading: the -ngl animation</a></li>
+        <li><a href="#c4-4"><span class="tno">4.4</span>KV cache, slots, and echoes of the server world</a></li>
+      </ol>
+    </div>
+
+    <p class="lead">llama.cpp's execution core is ggml's <strong>static compute graph</strong>: each forward pass builds a graph and hands it to a backend. No Python, no dynamic dispatch — that "dumb" design is exactly why it runs on everything.</p>
+
+    <h2 id="c4-1"><span class="hnum">4.1</span>The ggml compute graph and backend abstraction</h2>
+    <ul>
+      <li><strong>Graph building</strong>: <code>llama_decode()</code> constructs the whole forward pass (embedding → N layers → logits) as a ggml graph each step — nodes are ops, edges are tensors, fully static, no control flow.</li>
+      <li><strong>Backend scheduling</strong>: ggml's backend abstraction splits the graph across devices — Metal/CUDA/Vulkan each implement the op set, the CPU always backstops; one graph can execute in segments across backends (the mechanical basis of -ngl hybrid execution).</li>
+      <li><strong>Contrast with server engines</strong>: vLLM generates kernels with torch.compile and kills launch overhead with CUDA Graphs (<a class="xguide" href="vllm-en.html" data-guide="vllm" data-hash="#c4-4">§4.4</a>); ggml's ops are <strong>hand-written</strong> and its graph is <strong>rebuilt every step</strong> — at edge batch=1, microseconds of graph building are irrelevant, and hand-written ops' determinism is what cross-platform reliability is made of. Different scales, different optima.</li>
+    </ul>
+
+    <h2 id="c4-2"><span class="hnum">4.2</span>The CPU's dignity: SIMD and threads</h2>
+    <p>llama.cpp's CPU path is no afterthought: matmuls fused with quantization decoding are hand-vectorized with <strong>SIMD</strong> (AVX2/AVX-512 on x86, NEON/SVE on ARM) — 4-bit code unpacking and multiply-add live in one inner loop, cashing §3.2's "decoding is one multiply". Threading splits by rows; <code>-t</code> at physical-core count is best; memory bandwidth saturates before compute (the edge roofline's normal state), so <strong>thread gains plateau quickly</strong> — you saw that curve in Chapter 2's experiment.</p>
+
+    <h2 id="c4-3"><span class="hnum">4.3</span>Layer offloading: the -ngl animation</h2>
+    <p>The edge's most common reality: the model is bigger than VRAM, smaller than RAM. llama.cpp's answer is <strong>splitting by layer</strong> — the first N layers on GPU, the rest on CPU, activations handed across the boundary once per token:</p>
+
+    <div class="demo">
+      <div class="demo-head">
+        <span class="demo-title">Animation · -ngl from 0 to full: layers migrate, speed jumps</span>
+        <div class="demo-controls">
+          <button class="btn primary" data-anim="offload">Play</button>
+        </div>
+      </div>
+      <p class="demo-sub">A 12-layer stand-in for a 7B Q4 model (real ones have 28~32). Raising -ngl step by step: layer chips migrate from the CPU zone to the GPU zone, the VRAM bar rises, tok/s leaps. Note the final step (everything + KV cache on GPU) jumps the most — it eliminates the per-token boundary crossing.</p>
+      <div id="anim-offload"></div>
+      <div class="legend">
+        <span><i style="background:var(--line)"></i>layers in CPU RAM</span>
+        <span><i style="background:var(--gold)"></i>layers in GPU VRAM</span>
+        <span><i style="background:var(--teal)"></i>KV cache</span>
+      </div>
+    </div>
+
+    <p>Tuning rules: ① if it fits, <code>-ngl 99</code> — hybrid execution is always a compromise; ② when it doesn't fit, every offloaded layer is pure profit (that layer's weight traffic rides GPU bandwidth); ③ Mac unified memory has no "crossing" at all — Metal defaults to full GPU, the architectural reason Apple Silicon became the edge darling (contrast <a class="xguide" href="vllm-en.html" data-guide="vllm" data-hash="#c1-3">vLLM §1.3</a>'s discrete-memory model).</p>
+
+    <h2 id="c4-4"><span class="hnum">4.4</span>KV cache, slots, and echoes of the server world</h2>
+    <ul>
+      <li><strong>KV cache</strong>: one unified buffer with per-cell bookkeeping (no paging — a page table isn't worth it at single-machine concurrency); <strong>context shift</strong> drops the oldest tokens' KV and slides the rest when the window fills — long chats without recomputation, a trick server engines mostly skip (they preempt and recompute instead).</li>
+      <li><strong>Server slots</strong>: <code>-np N</code> opens N concurrent slots with sliced context budgets; requests share continuous batching (<a class="xguide" href="vllm-en.html" data-guide="vllm" data-hash="#c3-3">vLLM §3.3</a> in miniature) and common-prefix KV reuse — all old friends, two orders of magnitude smaller.</li>
+      <li><strong>Speculative decoding</strong>: draft models supported (0.5B drafting for 7B) — edge batch=1 is speculation's best case (<a class="xguide" href="vllm-en.html" data-guide="vllm" data-hash="#c4-1">§4.1</a>: gains peak at low concurrency);</li>
+      <li><strong>GBNF grammars</strong>: the <strong>original</strong> structured-output implementation — BNF grammars masking illegal tokens step by step, the idea that flows into vLLM's xgrammar and SGLang's compressed FSMs (<a class="xguide" href="vllm-en.html" data-guide="vllm" data-hash="#c2-3">§2.3.2</a>); write a JSON grammar once and grammar-constrained decoding becomes visceral.</li>
+    </ul>
+
+    <div class="notes" data-notes="c4">
+      <p class="cl-title">Chapter 4 · My notes</p>
+      <textarea placeholder="Your takeaways, questions, experiment data… auto-saved in this browser; export everything as Markdown from the sidebar."></textarea>
+    </div>
+
+    <div class="checklist" data-stage="c4">
+      <p class="cl-title">Chapter 4 · Checklist</p>
+      <label class="check-item"><input type="checkbox"><span>Can draw ggml graph execution and backend splitting</span></label>
+      <label class="check-item"><input type="checkbox"><span>Can explain SIMD decode fusion and why thread gains plateau</span></label>
+      <label class="check-item"><input type="checkbox"><span>Can explain -ngl hybrid execution and the three tuning rules</span></label>
+      <label class="check-item"><input type="checkbox"><span>Can state the context-shift vs preempt-recompute trade-off</span></label>
+      <label class="check-item"><input type="checkbox"><span>Wrote and ran a GBNF grammar constraint</span></label>
+    </div>
+
+    <div class="pager">
+      <button data-goto="c3"><small>← 0x03</small>Ch. 3 · GGUF &amp; the Quant Zoo</button>
+      <button class="next" data-goto="c5"><small>0x05 →</small>Ch. 5 · Beyond &amp; Ecosystem</button>
+    </div>
+  </div>
+</section>

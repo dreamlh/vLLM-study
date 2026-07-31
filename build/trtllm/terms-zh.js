@@ -1,0 +1,23 @@
+var TERMS = [
+    { g: "trt", t: "TensorRT", d: "NVIDIA 的通用深度学习推理编译器——图优化 + tactic 实测选优；TensorRT-LLM 的底座。" },
+    { g: "trt", t: "engine", d: "TensorRT 的编译产物——序列化的执行计划（kernel 选择、启动参数、内存规划、权重），绑定 GPU 型号与构建配置，不可移植。" },
+    { g: "trt", t: "tactic", d: "一个算子的某种具体 kernel 实现候选——构建期在目标 GPU 上逐个实测计时，冠军写入 engine。" },
+    { g: "trt", t: "plugin", d: "把手写 CUDA kernel 包成黑盒算子插进 TensorRT 图的机制——attention、MoE 路由这类编译器画不出的算子都靠它。" },
+    { g: "trt", t: "timing cache", d: "构建期 tactic 实测结果的缓存——同形状复用计时结果，二次构建大幅提速。" },
+    { g: "trt", t: "in-flight batching", d: "TRT-LLM 对 continuous batching 的称呼（血统自 FasterTransformer 时代）——请求逐 step 进出批。" },
+    { g: "trt", t: "FasterTransformer", d: "NVIDIA 2019 年起的手写 Transformer kernel 库，TRT-LLM 的前身；vLLM 论文对比的「预分配显存」基线正是它。" },
+    { g: "q", t: "NVFP4", d: "Blackwell 原生的 4-bit 浮点微缩放格式——每 16 个值共享一个 FP8 缩放因子，硬件直接兑现 4× 算力与 1/4 显存。" },
+    { g: "q", t: "微缩放", d: "microscaling——小块（16/32 个值）共享缩放因子的量化编码，MX 格式家族（NVFP4/MXFP4）的核心机制，比逐张量缩放更能容纳 outlier。" },
+    { g: "q", t: "W4A8", d: "权重 INT4 + 激活 FP8 的组合量化——Hopper 上兼顾「显存减半再减半」与「FP8 算力」的过渡方案。" },
+    { g: "q", t: "ModelOpt", d: "TensorRT Model Optimizer——NVIDIA 的量化/蒸馏/剪枝统一工具链；其产出的 checkpoint 可被 TRT-LLM/vLLM/SGLang 共同加载。" },
+    { g: "q", t: "ReDrafter", d: "Apple 提出的 RNN 草稿头投机解码方案（循环起草 + beam 融合），TRT-LLM 是其主要落地。" },
+    { g: "q", t: "lookahead", d: "无草稿模型的并行解码算法——用 Jacobi 迭代式的 n-gram 池并行猜测后续 token，命中即收。" },
+    { g: "sys", t: "cuBLAS", d: "NVIDIA 官方 BLAS 库——通用矩阵乘的基准实现，tactic 赛马的常驻选手。" },
+    { g: "sys", t: "CUTLASS", d: "NVIDIA 开源的 CUDA GEMM 模板库——各种 tile/stage 配置的候选 kernel 来源。" },
+    { g: "sys", t: "MGMN", d: "Multi-GPU Multi-Node——TRT-LLM 文档对多机多卡部署形态的统称，由 MPI 拉起。" },
+    { g: "sys", t: "MPI", d: "Message Passing Interface——HPC 世界的多进程启动与通信标准（mpirun/srun），TRT-LLM 多机的编排方式。" },
+    { g: "eco", t: "Triton Server", d: "Triton Inference Server——NVIDIA 的多框架模型服务网关；与 OpenAI 的 Triton kernel 语言重名但毫无关系。" },
+    { g: "eco", t: "NIM", d: "NVIDIA Inference Microservices——把 TRT-LLM 全栈打包成开箱即用容器的商业产品线。" },
+    { g: "eco", t: "Dynamo", d: "NVIDIA 2025 年发布的数据中心级分布式推理框架（Rust 数据面 + Python 控制面）——PD 分离、KV 感知路由，引擎可插拔（含 vLLM/SGLang）。" },
+    { g: "eco", t: "NGC", d: "NVIDIA GPU Cloud——官方容器与模型仓库，TRT-LLM 推荐的安装来源。" }
+  ];

@@ -1,0 +1,132 @@
+<div class="shell">
+<nav class="rail" id="rail">
+  <div class="rail-logo"><b>llama.cpp</b><span class="dot">·</span>study <span style="opacity:.6">/ 学习指南</span></div>
+  <a class="nav-item" id="nav-hub" href="index.html" style="text-decoration:none">
+    <span class="nav-addr">⌂</span>
+    <span><span class="nav-label">学习中心 · 全部指南</span></span>
+  </a>
+  <button class="nav-item active" data-goto="s-home">
+    <span class="nav-addr">0x00</span>
+    <span><span class="nav-label">导览 · 全书地图</span></span>
+  </button>
+  <button class="nav-item" data-goto="c1">
+    <span class="nav-addr">0x01</span>
+    <span><span class="nav-label">第 1 章 · 端侧哲学与生态</span><span class="nav-blocks" data-blocks="c1"></span></span>
+  </button>
+  <button class="nav-item" data-goto="c2">
+    <span class="nav-addr">0x02</span>
+    <span><span class="nav-label">第 2 章 · 上手与构建</span><span class="nav-blocks" data-blocks="c2"></span></span>
+  </button>
+  <button class="nav-item" data-goto="c3">
+    <span class="nav-addr">0x03</span>
+    <span><span class="nav-label">第 3 章 · GGUF 与量化动物园</span><span class="nav-blocks" data-blocks="c3"></span></span>
+  </button>
+  <button class="nav-item" data-goto="c4">
+    <span class="nav-addr">0x04</span>
+    <span><span class="nav-label">第 4 章 · 运行机制</span><span class="nav-blocks" data-blocks="c4"></span></span>
+  </button>
+  <button class="nav-item" data-goto="c5">
+    <span class="nav-addr">0x05</span>
+    <span><span class="nav-label">第 5 章 · 进阶与生态</span><span class="nav-blocks" data-blocks="c5"></span></span>
+  </button>
+  <button class="nav-item" data-goto="s-refs">
+    <span class="nav-addr">0x06</span>
+    <span><span class="nav-label">附录 · 资料清单</span></span>
+  </button>
+  <div class="theme-seg" id="lang-seg" role="group" aria-label="语言">
+    <button data-lang="zh" class="on">中文</button>
+    <button data-lang="en">EN</button>
+  </div>
+  <div class="theme-seg" id="theme-seg" role="group" aria-label="主题切换">
+    <button data-theme-set="auto">自动</button>
+    <button data-theme-set="light">浅色</button>
+    <button data-theme-set="dark">深色</button>
+  </div>
+  <div class="rail-foot">
+    学习进度 <span class="total" id="progress-total">0 / 25</span><br>
+    清单勾选与章末笔记均保存在本机浏览器。
+    <div class="rail-tools">
+      <button id="btn-export">导出笔记 ↓</button>
+      <button id="btn-clear-progress">清除进度</button>
+      <button id="btn-clear-all">清除全部</button>
+    </div>
+  </div>
+</nav>
+
+<main>
+
+<!-- ================================================================
+     0x00 导览
+================================================================ -->
+<section class="stage active" id="s-home">
+  <div class="wide hero">
+    <div class="hero-grid-wrap">
+      <div>
+        <p class="eyebrow">llama.cpp Study · 五章学习指南</p>
+        <h1>llama.cpp：<br><span class="gold">你笔记本上的推理引擎</span></h1>
+        <p class="lead">前三个指南都住在数据中心；llama.cpp 住在你的 MacBook、树莓派和手机里。它是 Georgi Gerganov 用「零依赖 C/C++」哲学写出的端侧标准：GGUF 格式与量化动物园养活了 Ollama、LM Studio 等一整个本地 AI 生态。对你这样的 Mac 用户，它还有一层特殊意义——<strong>这是唯一能在你手头机器上全速跑起来的指南</strong>。本指南聚焦它独有的部分：量化工程、CPU/GPU 混合执行、单文件哲学。</p>
+        <div class="chips">
+          <span class="chip">内容基准 <b>2026-07 主线</b></span>
+          <span class="chip"><b>Apple Silicon</b> 全程可实操</span>
+          <span class="chip">更新于 <b>2026-07</b></span>
+        </div>
+      </div>
+      <div>
+        <div class="hero-grid" id="hero-grid" aria-hidden="true"></div>
+        <div class="hero-cap">量化块打包示意 · 环境氛围动画</div>
+      </div>
+    </div>
+  </div>
+
+  <div class="wide">
+    <h2 style="margin-top:36px; border-top:none; padding-top:0">全书地图</h2>
+    <p style="max-width:48rem">五章按「哲学 → 上手 → 量化（核心）→ 机制 → 生态」推进。第 3 章的 GGUF 与量化动物园是全书重心——这是 llama.cpp 对 LLM 世界最独特的贡献，也是其他指南没有的知识。服务端概念（continuous batching、投机解码原理）跨指南引用。</p>
+    <div class="map-cards">
+      <button class="map-card" data-goto="c1">
+        <span class="mc-addr">0x01 · CH.1</span>
+        <span class="mc-title">端侧哲学与生态</span>
+        <span class="mc-desc">ggml 张量库、零依赖哲学、GGUF 生态全景（Ollama/LM Studio 都是它的壳）、端侧 vs 服务端的适用边界。</span>
+        <span class="mc-time">3 小节 · 建议 2 天</span>
+      </button>
+      <button class="map-card" data-goto="c2">
+        <span class="mc-addr">0x02 · CH.2</span>
+        <span class="mc-title">上手与构建</span>
+        <span class="mc-desc">构建矩阵（Metal/CUDA/Vulkan/CPU）、llama-cli 与 llama-server（自带 WebUI）、GGUF 获取、Ollama 捷径、关键参数。</span>
+        <span class="mc-time">3 小节 · 建议 2~3 天</span>
+      </button>
+      <button class="map-card" data-goto="c3">
+        <span class="mc-addr">0x03 · CH.3</span>
+        <span class="mc-title">GGUF 与量化动物园</span>
+        <span class="mc-desc">GGUF 文件解剖、Q2~Q8/K-quant/i-quant 谱系与选型图、块量化打包动画、imatrix 与困惑度验收。</span>
+        <span class="mc-time">4 小节 · 建议 1 周</span>
+      </button>
+      <button class="map-card" data-goto="c4">
+        <span class="mc-addr">0x04 · CH.4</span>
+        <span class="mc-title">运行机制</span>
+        <span class="mc-desc">ggml 计算图与后端、SIMD 与线程、-ngl 层级 offload 动画、KV cache 与 context shift、server 的 slot 并发。</span>
+        <span class="mc-time">4 小节 · 建议 1 周</span>
+      </button>
+      <button class="map-card" data-goto="c5">
+        <span class="mc-addr">0x05 · CH.5</span>
+        <span class="mc-title">进阶与生态</span>
+        <span class="mc-desc">server 生产化（并发/路由/嵌入/重排/MCP WebUI）、多模态、GBNF、何时不该用它、Ollama 内幕、参与贡献。</span>
+        <span class="mc-time">3 小节 · 长期</span>
+      </button>
+      <button class="map-card" data-goto="s-refs">
+        <span class="mc-addr">0x06 · REFS</span>
+        <span class="mc-title">附录 · 资料清单</span>
+        <span class="mc-desc">GGUF spec、k-quants 系列 PR、ggml 文档与新增术语表。</span>
+        <span class="mc-time">随时查阅</span>
+      </button>
+    </div>
+
+    <div class="callout teal" style="max-width:48rem">
+      <p class="co-title">如何使用本页</p>
+      <ul>
+        <li>交互与其他指南一致：动画、清单、笔记、划词评论、术语悬停、导出/清除；进度<strong>独立存储</strong>。</li>
+        <li>前置要求：<a class="xguide" href="vllm.html" data-guide="vllm">vLLM 指南</a>第 1 章（推理物理直觉）与 §4.2（量化基础）。<strong>本指南所有实验都能在你的 Mac 上做</strong>——这是它与前三个指南最大的不同。</li>
+        <li>版本说明：llama.cpp 以滚动主线开发（无传统版本号，按 build 编号），2026 年经历了引擎重写与 server 大升级。核心知识（GGUF、量化谱系、ggml 架构）高度稳定。</li>
+      </ul>
+    </div>
+  </div>
+</section>

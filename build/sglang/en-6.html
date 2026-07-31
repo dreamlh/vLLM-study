@@ -1,0 +1,137 @@
+<!-- ================================================================
+     0x06 Chapter 6 · Scale & Ecosystem
+================================================================ -->
+<section class="stage" id="c6">
+  <header class="stage-head">
+    <div class="wrap">
+      <p class="eyebrow">Chapter 6 · 0x06 · Scale &amp; Ecosystem</p>
+      <h1>Scale &amp; ecosystem: one machine to a hundred thousand GPUs</h1>
+      <div class="stage-meta">
+        <span>Suggested time <b>ongoing</b></span>
+        <span>Outcome <b>explain the three layers of the SGLang DeepSeek deployment</b></span>
+      </div>
+    </div>
+  </header>
+
+  <div class="wrap">
+    <div class="toc">
+      <p class="toc-title">In this chapter</p>
+      <ol>
+        <li><a href="#c6-1"><span class="tno">6.1</span>Reproducing DeepSeek: DP attention + wide EP</a></li>
+        <li><a href="#c6-2"><span class="tno">6.2</span>PD disaggregation and cache-aware routing</a></li>
+        <li><a href="#c6-3"><span class="tno">6.3</span>HiCache: extending the tree to CPU and storage</a></li>
+        <li><a href="#c6-4"><span class="tno">6.4</span>Ecosystem, the full comparison table, contributing</a></li>
+      </ol>
+    </div>
+
+    <p class="lead">SGLang's calling card at scale is the 2025 blog post that <strong>publicly reproduced the DeepSeek inference system</strong>: DeepSeek-V3 on 96 H100s at throughput-per-cost close to the official numbers. This chapter follows that deployment — it threads every mechanism from the earlier chapters into one real system. Parallelism theory (the TP/PP/EP/DP communication bills) lives in <a class="xguide" href="vllm-en.html" data-guide="vllm" data-hash="#c6-2">vLLM guide §6.2</a>; here we cover only SGLang's realization.</p>
+
+    <h2 id="c6-1"><span class="hnum">6.1</span>Reproducing DeepSeek: DP attention + wide EP</h2>
+    <p>For DeepSeek-class models (MLA + hundreds of MoE experts), the standard layout — <strong>DP for attention, wide EP for experts</strong> — was first fully landed and documented in the open by SGLang (<a class="ref" href="https://lmsys.org/blog/2025-05-05-large-scale-ep/">the official blog</a>). Three key pieces:</p>
+    <ul>
+      <li><strong>DP attention</strong>: MLA's latent KV has no head dimension to split (see <a class="xguide" href="vllm-en.html" data-guide="vllm" data-hash="#c6-2">vLLM §6.2's deep dive</a>); each DP rank serves its own requests and keeps its own radix tree. Enable with <code>--enable-dp-attention</code>.</li>
+      <li><strong>Wide EP</strong>: experts spread across the cluster; dispatch/combine ride the <strong>DeepEP</strong> kernels (normal mode for prefill, low-latency for decode); hot experts get replicated and re-placed by <strong>EPLB</strong>, with placement recomputed periodically from load profiles.</li>
+      <li><strong>Two-batch overlap</strong>: the GPU would idle during EP's All-to-Alls — so split the batch into two micro-batches and interleave, one computing while the other communicates. The overlap idea (§3.1) sequelized into the communication dimension.</li>
+    </ul>
+    <p>The deployment's numbers (per-node output throughput, cost per million tokens) land in the same ballpark as DeepSeek's own disclosures — turning "the inference system from the paper" into a configuration anyone can reproduce, and cementing SGLang's standing in the MoE era. <strong>Study posture</strong>: you don't need 96 GPUs; mapping every config item in that blog back to a chapter of this guide is the best comprehensive review available.</p>
+
+    <h2 id="c6-2"><span class="hnum">6.2</span>PD disaggregation and cache-aware routing</h2>
+    <ul>
+      <li><strong>PD disaggregation</strong>: motivation and architecture as in <a class="xguide" href="vllm-en.html" data-guide="vllm" data-hash="#c6-3">vLLM §6.3</a> (prefill/decode interference, split SLOs); SGLang's KV transfer plugs into <strong>Mooncake / NIXL</strong>, orchestrated under <code>srt/disaggregation/</code>. The DeepSeek reproduction runs disaggregated — prefill and decode pools scaling independently.</li>
+      <li><strong>sglang-router</strong>: the Rust DP router lifts Chapter 2's idea to the cluster: it maintains an <strong>approximate view of each replica's prefix tree</strong> and sends each request to the replica with the deepest match (degrading to load balancing when affinity is weak). Where the vLLM ecosystem delegates prefix affinity to external gateways (llm-d et al.), SGLang ships this layer officially.</li>
+    </ul>
+
+    <h2 id="c6-3"><span class="hnum">6.3</span>HiCache: extending the tree to CPU and storage</h2>
+    <p>KV evicted from the GPU tree used to be simply gone; <strong>HiCache</strong> turns eviction into <strong>demotion</strong>: GPU → CPU RAM → local/remote storage, with tree nodes annotated by tier and cold hits migrating back asynchronously. "Warm prefixes" — a chat resuming after minutes, a long document referenced repeatedly — benefit most. Same positioning as LMCache in the vLLM ecosystem (<a class="xguide" href="vllm-en.html" data-guide="vllm" data-hash="#c6-3">§6.3</a>): tiered KV is now consensus; the difference is how each couples to its tree/table. Enable with <code>--enable-hierarchical-cache</code>.</p>
+
+    <h2 id="c6-4"><span class="hnum">6.4</span>Ecosystem, the full comparison table, contributing</h2>
+    <div class="table-scroll">
+      <table>
+        <thead><tr><th>Dimension</th><th>SGLang</th><th>vLLM</th></tr></thead>
+        <tbody>
+          <tr><td>Prefix cache</td><td>radix tree · token-level · cache-aware scheduling</td><td>hash chain · block-level · zero-overhead</td></tr>
+          <tr><td>Scheduling</td><td>overlap (first mover) · LPM</td><td>V1 unified token budget · async (later)</td></tr>
+          <tr><td>Structured output</td><td>compressed FSM + jump-forward (first mover)</td><td>xgrammar bitmask</td></tr>
+          <tr><td>Speculative decoding</td><td>EAGLE-centric + SpecForge training</td><td>full spectrum: ngram/EAGLE/Medusa/MTP</td></tr>
+          <tr><td>MoE at scale</td><td>the public DeepSeek-reproduction benchmark</td><td>EP/DP complete, cadence slightly behind</td></tr>
+          <tr><td>DP routing</td><td>official Rust router (cache-aware)</td><td>delegated to ecosystem (llm-d/production-stack)</td></tr>
+          <tr><td>Model/hardware coverage · docs</td><td>mainstream models covered; breadth slightly behind</td><td>the widest (day-0 support routine)</td></tr>
+          <tr><td>Programming surface</td><td>OpenAI + native /generate + <strong>DSL</strong></td><td>OpenAI + the LLM class</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p><strong>Contributing</strong>: repo <a class="ref" href="https://github.com/sgl-project/sglang">sgl-project/sglang</a>; roadmaps are public quarterly issues (search "Development Roadmap"); the good-first-issue on-ramp matches <a class="xguide" href="vllm-en.html" data-guide="vllm" data-hash="#c6-6">vLLM §6.6</a>; the LMSYS blog is the primary source for design motivations. The codebase runs smaller than vLLM's with a flatter layout — many readers report getting oriented faster here, which makes it the ideal second deep-read.</p>
+
+    <div class="notes" data-notes="c6">
+      <p class="cl-title">Chapter 6 · My notes</p>
+      <textarea placeholder="Your takeaways, questions, experiment data… auto-saved in this browser; export everything as Markdown from the sidebar."></textarea>
+    </div>
+
+    <div class="checklist" data-stage="c6">
+      <p class="cl-title">Chapter 6 · Checklist</p>
+      <label class="check-item"><input type="checkbox"><span>Can draw the DeepSeek deployment's three layers (DP attention / EP / PD split)</span></label>
+      <label class="check-item"><input type="checkbox"><span>Can explain which time two-batch overlap hides</span></label>
+      <label class="check-item"><input type="checkbox"><span>Can relate cache-aware routing to in-engine LPM scheduling</span></label>
+      <label class="check-item"><input type="checkbox"><span>Can explain HiCache's tier demotion and hit migration</span></label>
+      <label class="check-item"><input type="checkbox"><span>Read the wide-EP blog; mapped each config item to a chapter here</span></label>
+    </div>
+
+    <div class="pager">
+      <button data-goto="c5"><small>← 0x05</small>Ch. 5 · Source Structure</button>
+      <button class="next" data-goto="s-refs"><small>0x07 →</small>Appendix · References</button>
+    </div>
+  </div>
+</section>
+
+<!-- ================================================================
+     0x07 Appendix · References
+================================================================ -->
+<section class="stage" id="s-refs">
+  <header class="stage-head">
+    <div class="wrap">
+      <p class="eyebrow">Appendix · 0x07 · References</p>
+      <h1>References</h1>
+      <div class="stage-meta"><span>★ count = priority · by chapter</span></div>
+    </div>
+  </header>
+
+  <div class="wrap">
+    <h2 style="border-top:none; padding-top:0">Papers and blogs</h2>
+    <div class="table-scroll">
+      <table>
+        <thead><tr><th>Resource</th><th>Topic</th><th>Ch.</th><th>Priority</th></tr></thead>
+        <tbody>
+          <tr><td><a class="ref" href="https://arxiv.org/abs/2312.07104">The SGLang paper (NeurIPS 2024)</a></td><td>RadixAttention + compressed FSMs + the DSL — this book's outline</td><td>2/3/4</td><td>★★★</td></tr>
+          <tr><td><a class="ref" href="https://lmsys.org/blog/2025-05-05-large-scale-ep/">The wide-EP DeepSeek reproduction blog</a></td><td>the full 96-GPU DeepSeek-V3 configuration</td><td>6</td><td>★★★</td></tr>
+          <tr><td><a class="ref" href="https://lmsys.org/blog/2024-12-04-sglang-v0-4/">The SGLang v0.4 blog</a></td><td>zero-overhead scheduling, the cache-aware DP router</td><td>3/6</td><td>★★☆</td></tr>
+          <tr><td><a class="ref" href="https://arxiv.org/abs/2401.15077">EAGLE</a> / <a class="ref" href="https://arxiv.org/abs/2503.01840">EAGLE-3</a></td><td>SGLang's speculative route (details in vLLM guide §4.1)</td><td>3</td><td>★★☆</td></tr>
+          <tr><td><a class="ref" href="https://arxiv.org/abs/2407.00079">Mooncake</a></td><td>PD disaggregation and KV transfer (details in vLLM guide §6.3)</td><td>6</td><td>★☆☆</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h2>Official docs and code</h2>
+    <ul>
+      <li><a class="ref" href="https://docs.sglang.ai">docs.sglang.ai</a> — the hub: Server Arguments, Attention Backend, Speculative Decoding, Router pages. ★★★</li>
+      <li><a class="ref" href="https://github.com/sgl-project/sglang">github.com/sgl-project/sglang</a> — source, quarterly roadmap issues, design threads. ★★★</li>
+      <li><a class="ref" href="https://lmsys.org/blog/">lmsys.org/blog</a> — motivation and measurements per feature; SGLang's must-read set. ★★★</li>
+    </ul>
+
+    <h2>Fundamentals shared with the vLLM guide</h2>
+    <p>Inference physics, GPU architecture, paged KV, continuous batching, the quantization family, speculative-decoding theory, parallel communication bills — all in the <a class="xguide" href="vllm-en.html" data-guide="vllm">vLLM guide</a>, not duplicated here. Suggested loop: vLLM guide cover to cover → this guide → back to vLLM's §6.5 "RadixAttention vs hash chain" deep dive — it will read at a different level.</p>
+
+    <h2>Glossary</h2>
+    <p>Terms with a <span class="term" data-tip="Like this — hover (or tap) to see the explanation.">dotted underline</span> show explanations on hover; below are the terms this guide adds (shared terms live in the vLLM guide's appendix).</p>
+    <div id="glossary"></div>
+
+    <div class="callout">
+      <p class="co-title">Staying current</p>
+      <p>SGLang iterates as fast as vLLM (v0.5.x as of 2026-07). Watch two places: LMSYS blog feature posts and the quarterly roadmap issues. The core machinery (radix cache, overlap, the EP stack, the router) is stable; check flag names against your version's <code>--help</code>.</p>
+    </div>
+
+    <div class="pager">
+      <button data-goto="c6"><small>← 0x06</small>Ch. 6 · Scale &amp; Ecosystem</button>
+      <button class="next" data-goto="s-home"><small>0x00 →</small>Back to Overview</button>
+    </div>
+  </div>
+</section>

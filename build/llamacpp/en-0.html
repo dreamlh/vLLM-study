@@ -1,0 +1,132 @@
+<div class="shell">
+<nav class="rail" id="rail">
+  <div class="rail-logo"><b>llama.cpp</b><span class="dot">·</span>study <span style="opacity:.6">/ study guide</span></div>
+  <a class="nav-item" id="nav-hub" href="en.html" style="text-decoration:none">
+    <span class="nav-addr">⌂</span>
+    <span><span class="nav-label">Study Hub · All guides</span></span>
+  </a>
+  <button class="nav-item active" data-goto="s-home">
+    <span class="nav-addr">0x00</span>
+    <span><span class="nav-label">Overview · Book Map</span></span>
+  </button>
+  <button class="nav-item" data-goto="c1">
+    <span class="nav-addr">0x01</span>
+    <span><span class="nav-label">Ch. 1 · The Edge Philosophy</span><span class="nav-blocks" data-blocks="c1"></span></span>
+  </button>
+  <button class="nav-item" data-goto="c2">
+    <span class="nav-addr">0x02</span>
+    <span><span class="nav-label">Ch. 2 · Hands-on &amp; Building</span><span class="nav-blocks" data-blocks="c2"></span></span>
+  </button>
+  <button class="nav-item" data-goto="c3">
+    <span class="nav-addr">0x03</span>
+    <span><span class="nav-label">Ch. 3 · GGUF &amp; the Quant Zoo</span><span class="nav-blocks" data-blocks="c3"></span></span>
+  </button>
+  <button class="nav-item" data-goto="c4">
+    <span class="nav-addr">0x04</span>
+    <span><span class="nav-label">Ch. 4 · The Runtime</span><span class="nav-blocks" data-blocks="c4"></span></span>
+  </button>
+  <button class="nav-item" data-goto="c5">
+    <span class="nav-addr">0x05</span>
+    <span><span class="nav-label">Ch. 5 · Beyond &amp; Ecosystem</span><span class="nav-blocks" data-blocks="c5"></span></span>
+  </button>
+  <button class="nav-item" data-goto="s-refs">
+    <span class="nav-addr">0x06</span>
+    <span><span class="nav-label">Appendix · References</span></span>
+  </button>
+  <div class="theme-seg" id="lang-seg" role="group" aria-label="Language">
+    <button data-lang="zh">中文</button>
+    <button data-lang="en" class="on">EN</button>
+  </div>
+  <div class="theme-seg" id="theme-seg" role="group" aria-label="Theme">
+    <button data-theme-set="auto">Auto</button>
+    <button data-theme-set="light">Light</button>
+    <button data-theme-set="dark">Dark</button>
+  </div>
+  <div class="rail-foot">
+    Progress <span class="total" id="progress-total">0 / 25</span><br>
+    Checklists and notes are saved in this browser.
+    <div class="rail-tools">
+      <button id="btn-export">Export notes ↓</button>
+      <button id="btn-clear-progress">Clear progress</button>
+      <button id="btn-clear-all">Clear all</button>
+    </div>
+  </div>
+</nav>
+
+<main>
+
+<!-- ================================================================
+     0x00 Overview
+================================================================ -->
+<section class="stage active" id="s-home">
+  <div class="wide hero">
+    <div class="hero-grid-wrap">
+      <div>
+        <p class="eyebrow">llama.cpp Study · A Five-Chapter Guide</p>
+        <h1>llama.cpp:<br><span class="gold">the engine on your laptop</span></h1>
+        <p class="lead">The first three guides live in datacenters; llama.cpp lives on your MacBook, your Raspberry Pi, your phone. It is Georgi Gerganov's zero-dependency C/C++ answer to inference — and its GGUF format and quantization zoo feed the entire local-AI ecosystem (Ollama, LM Studio and friends are shells around it). For a Mac user it carries one more meaning: <strong>this is the only guide whose every experiment runs at full speed on the machine in front of you</strong>. The focus: quantization craft, CPU/GPU hybrid execution, and the single-file philosophy.</p>
+        <div class="chips">
+          <span class="chip">Baseline <b>2026-07 mainline</b></span>
+          <span class="chip"><b>Apple Silicon</b> hands-on throughout</span>
+          <span class="chip">Updated <b>2026-07</b></span>
+        </div>
+      </div>
+      <div>
+        <div class="hero-grid" id="hero-grid" aria-hidden="true"></div>
+        <div class="hero-cap">quantization block packing · ambient animation</div>
+      </div>
+    </div>
+  </div>
+
+  <div class="wide">
+    <h2 style="margin-top:36px; border-top:none; padding-top:0">Book Map</h2>
+    <p style="max-width:48rem">Five chapters: philosophy → hands-on → quantization (the core) → the runtime → ecosystem. Chapter 3's GGUF and quant zoo is the heart of the book — llama.cpp's most distinctive contribution to the LLM world and knowledge no other guide covers. Server-side concepts (continuous batching, speculative theory) cross-link to the other guides.</p>
+    <div class="map-cards">
+      <button class="map-card" data-goto="c1">
+        <span class="mc-addr">0x01 · CH.1</span>
+        <span class="mc-title">The Edge Philosophy</span>
+        <span class="mc-desc">The ggml tensor library, the zero-dependency creed, the GGUF ecosystem panorama (Ollama and LM Studio are its shells), and where edge beats cloud.</span>
+        <span class="mc-time">3 sections · 2 days</span>
+      </button>
+      <button class="map-card" data-goto="c2">
+        <span class="mc-addr">0x02 · CH.2</span>
+        <span class="mc-title">Hands-on &amp; Building</span>
+        <span class="mc-desc">The build matrix (Metal/CUDA/Vulkan/CPU), llama-cli and llama-server (with its WebUI), getting GGUFs, the Ollama shortcut, key flags.</span>
+        <span class="mc-time">3 sections · 2~3 days</span>
+      </button>
+      <button class="map-card" data-goto="c3">
+        <span class="mc-addr">0x03 · CH.3</span>
+        <span class="mc-title">GGUF &amp; the Quant Zoo</span>
+        <span class="mc-desc">GGUF file anatomy, the Q2~Q8/K-quant/i-quant family with a selection chart, the block-packing animation, imatrix and perplexity acceptance.</span>
+        <span class="mc-time">4 sections · 1 week</span>
+      </button>
+      <button class="map-card" data-goto="c4">
+        <span class="mc-addr">0x04 · CH.4</span>
+        <span class="mc-title">The Runtime</span>
+        <span class="mc-desc">The ggml compute graph and backends, SIMD and threads, the -ngl layer-offload animation, KV cache and context shift, server slot concurrency.</span>
+        <span class="mc-time">4 sections · 1 week</span>
+      </button>
+      <button class="map-card" data-goto="c5">
+        <span class="mc-addr">0x05 · CH.5</span>
+        <span class="mc-title">Beyond &amp; Ecosystem</span>
+        <span class="mc-desc">Production-grade llama-server (concurrency/router/embeddings/rerank/MCP WebUI), multimodal, GBNF, when NOT to use it, inside Ollama, contributing.</span>
+        <span class="mc-time">3 sections · ongoing</span>
+      </button>
+      <button class="map-card" data-goto="s-refs">
+        <span class="mc-addr">0x06 · REFS</span>
+        <span class="mc-title">Appendix · References</span>
+        <span class="mc-desc">The GGUF spec, the k-quants PR saga, ggml docs, and the added glossary terms.</span>
+        <span class="mc-time">Consult anytime</span>
+      </button>
+    </div>
+
+    <div class="callout teal" style="max-width:48rem">
+      <p class="co-title">How to use this page</p>
+      <ul>
+        <li>Interactions match the other guides: animations, checklists, notes, inline comments, term tooltips, export/clear; progress is <strong>stored independently</strong>.</li>
+        <li>Prerequisite: the <a class="xguide" href="vllm-en.html" data-guide="vllm">vLLM guide</a> chapter 1 (inference physics) and §4.2 (quantization basics). <strong>Every experiment here runs on your Mac</strong> — the biggest difference from the other three guides.</li>
+        <li>Version note: llama.cpp develops on a rolling mainline (build numbers, no versioning ceremony); 2026 brought an engine rewrite and major server upgrades. The core knowledge (GGUF, the quant family, ggml architecture) is highly stable.</li>
+      </ul>
+    </div>
+  </div>
+</section>

@@ -1,0 +1,391 @@
+<title>LLM Inference Study Hub · vLLM / SGLang / TensorRT-LLM / llama.cpp</title>
+<style>
+  :root {
+    --paper: #F5F7FA; --card: #FFFFFF; --ink: #16283C; --muted: #5C6C7E; --line: #D9E0E8;
+    --gold: #E8A020; --gold-ink: #8A5B00; --gold-soft: #F8E8C8;
+    --teal: #2C7F9E; --teal-ink: #1E657F; --teal-soft: #D8EAF2;
+    --purple: #8E6BC0; --green: #3F9467; --red: #C25450;
+    --code-bg: #0F1B2A; --code-ink: #D5E0EC;
+    --shadow: 0 1px 2px rgba(22, 40, 60, .06), 0 8px 24px rgba(22, 40, 60, .07);
+    --font-display: "Futura", "Avenir Next", "Trebuchet MS", "PingFang SC", "Hiragino Sans GB", sans-serif;
+    --font-body: -apple-system, BlinkMacSystemFont, "Segoe UI", "Helvetica Neue", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+    --font-mono: ui-monospace, "SF Mono", "SFMono-Regular", Menlo, Consolas, "Liberation Mono", monospace;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --paper: #0B141F; --card: #12202E; --ink: #DCE6F1; --muted: #8DA0B4; --line: #24384C;
+      --gold: #F0B23C; --gold-ink: #F2C264; --gold-soft: #3A2F14;
+      --teal: #4FA8CE; --teal-ink: #7CC7E8; --teal-soft: #12303E;
+      --purple: #A98BD6; --green: #5BAE7F; --red: #D4766F;
+      --code-bg: #0D1826;
+      --shadow: 0 1px 2px rgba(0, 0, 0, .3), 0 8px 24px rgba(0, 0, 0, .35);
+    }
+  }
+  :root[data-theme="light"] {
+    --paper: #F5F7FA; --card: #FFFFFF; --ink: #16283C; --muted: #5C6C7E; --line: #D9E0E8;
+    --gold: #E8A020; --gold-ink: #8A5B00; --gold-soft: #F8E8C8;
+    --teal: #2C7F9E; --teal-ink: #1E657F; --teal-soft: #D8EAF2;
+    --purple: #8E6BC0; --green: #3F9467; --red: #C25450;
+    --code-bg: #0F1B2A;
+    --shadow: 0 1px 2px rgba(22, 40, 60, .06), 0 8px 24px rgba(22, 40, 60, .07);
+  }
+  :root[data-theme="dark"] {
+    --paper: #0B141F; --card: #12202E; --ink: #DCE6F1; --muted: #8DA0B4; --line: #24384C;
+    --gold: #F0B23C; --gold-ink: #F2C264; --gold-soft: #3A2F14;
+    --teal: #4FA8CE; --teal-ink: #7CC7E8; --teal-soft: #12303E;
+    --purple: #A98BD6; --green: #5BAE7F; --red: #D4766F;
+    --code-bg: #0D1826;
+    --shadow: 0 1px 2px rgba(0, 0, 0, .3), 0 8px 24px rgba(0, 0, 0, .35);
+  }
+
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; background: var(--paper); color: var(--ink);
+    font-family: var(--font-body); font-size: 16px; line-height: 1.85;
+    -webkit-font-smoothing: antialiased;
+  }
+  a { color: var(--teal-ink); text-decoration: none; }
+  a:hover { text-decoration: underline; }
+  a:focus-visible, button:focus-visible { outline: 2px solid var(--gold); outline-offset: 2px; border-radius: 2px; }
+  ::selection { background: var(--gold-soft); }
+
+  .wrap { max-width: 66rem; margin-inline: auto; padding-inline: 28px; }
+
+  .topbar {
+    display: flex; align-items: center; gap: 14px;
+    padding: 18px 0 14px; border-bottom: 1px solid var(--line);
+  }
+  .logo { font-family: var(--font-mono); font-size: 14px; letter-spacing: .08em; color: var(--muted); }
+  .logo b { color: var(--ink); font-weight: 700; }
+  .logo .dot { color: var(--gold); }
+  .topbar .spacer { flex: 1; }
+  .theme-seg { display: flex; border: 1px solid var(--line); border-radius: 8px; overflow: hidden; }
+  .theme-seg button {
+    font: inherit; font-size: 12px; padding: 5px 12px;
+    background: none; border: none; color: var(--muted); cursor: pointer;
+  }
+  .theme-seg button + button { border-left: 1px solid var(--line); }
+  .theme-seg button.on { background: var(--card); color: var(--ink); font-weight: 600; }
+
+  .hero { display: grid; grid-template-columns: minmax(0,1fr) 220px; gap: 44px; align-items: center; padding: 56px 0 30px; }
+  .eyebrow {
+    font-family: var(--font-mono); font-size: 12.5px; letter-spacing: .14em;
+    text-transform: uppercase; color: var(--gold-ink); margin: 0 0 10px;
+  }
+  .hero h1 {
+    font-family: var(--font-display);
+    font-size: clamp(30px, 4.6vw, 44px); font-weight: 700; line-height: 1.28;
+    margin: 0 0 16px; text-wrap: balance;
+  }
+  .hero h1 .gold { color: var(--gold-ink); }
+  .lead { font-size: 17.5px; color: var(--muted); margin: 0 0 18px; }
+  .chips { display: flex; flex-wrap: wrap; gap: 8px; }
+  .chip {
+    font-family: var(--font-mono); font-size: 12px;
+    background: var(--card); border: 1px solid var(--line); border-radius: 999px;
+    padding: 4px 13px; color: var(--muted);
+  }
+  .chip b { color: var(--gold-ink); font-weight: 600; }
+  .hero-grid { display: grid; grid-template-columns: repeat(8, 1fr); gap: 5px; aspect-ratio: 8 / 9; }
+  .hero-grid i { border-radius: 3.5px; background: var(--line); transition: background .5s ease; }
+  .hero-grid i.gold { background: var(--gold); }
+  .hero-grid i.teal { background: var(--teal); }
+  .hero-grid i.purple { background: var(--purple); }
+  .hero-cap { font-family: var(--font-mono); font-size: 11px; color: var(--muted); text-align: center; margin-top: 10px; letter-spacing: .06em; }
+
+  h2 {
+    font-family: var(--font-display); font-size: 24px; font-weight: 700;
+    margin: 52px 0 8px; line-height: 1.35;
+  }
+  .h2sub { color: var(--muted); font-size: 15px; margin: 0 0 20px; max-width: 52rem; }
+
+  .guide-cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); gap: 16px; margin: 0 0 10px; }
+  .gcard {
+    display: flex; flex-direction: column; gap: 8px;
+    background: var(--card); border: 1px solid var(--line); border-radius: 14px;
+    padding: 22px 24px 18px; box-shadow: var(--shadow); color: var(--ink);
+    position: relative; overflow: hidden;
+  }
+  .gcard:hover { border-color: var(--gold); text-decoration: none; }
+  .gcard::before {
+    content: ""; position: absolute; top: 0; left: 0; right: 0; height: 3px;
+    background: var(--accent, var(--gold));
+  }
+  .gcard .g-eyebrow { font-family: var(--font-mono); font-size: 11px; letter-spacing: .1em; text-transform: uppercase; color: var(--muted); }
+  .gcard .g-title { font-family: var(--font-display); font-size: 22px; font-weight: 700; }
+  .gcard .g-tag { font-size: 14px; color: var(--muted); line-height: 1.65; min-height: 3.2em; }
+  .gcard .g-meta { font-family: var(--font-mono); font-size: 11.5px; color: var(--muted); }
+  .g-progress { margin-top: 8px; }
+  .g-bar { height: 7px; border-radius: 4px; background: var(--line); overflow: hidden; }
+  .g-bar i { display: block; height: 100%; width: 0; border-radius: 4px; background: var(--accent, var(--gold)); transition: width .5s ease; }
+  .g-plabel { font-family: var(--font-mono); font-size: 11px; color: var(--muted); margin-top: 5px; }
+
+  .fig { margin: 8px 0 10px; background: var(--card); border: 1px solid var(--line); border-radius: 14px; padding: 22px; box-shadow: var(--shadow); }
+  .fig svg { width: 100%; height: auto; display: block; }
+  .fig-cap { font-size: 13px; color: var(--muted); margin-top: 10px; line-height: 1.6; }
+  .svg-small { fill: var(--muted); font-family: var(--font-mono); font-size: 10.5px; }
+  .svg-label { fill: var(--ink); font-family: var(--font-body); font-size: 13px; font-weight: 600; }
+  .svg-arrow { stroke: var(--muted); fill: none; stroke-width: 1.5; }
+
+  .table-scroll { overflow-x: auto; margin: 0 0 18px; border: 1px solid var(--line); border-radius: 12px; background: var(--card); box-shadow: var(--shadow); }
+  table { border-collapse: collapse; width: 100%; font-size: 14px; line-height: 1.65; min-width: 780px; }
+  th, td { text-align: left; padding: 11px 16px; border-bottom: 1px solid var(--line); vertical-align: top; }
+  th { font-family: var(--font-mono); font-size: 12px; letter-spacing: .08em; text-transform: uppercase; color: var(--muted); font-weight: 600; }
+  tr:last-child td { border-bottom: none; }
+  td:first-child { font-weight: 650; white-space: nowrap; }
+
+  .path { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 14px; margin-bottom: 8px; }
+  .pstep { background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 18px 20px; box-shadow: var(--shadow); }
+  .pstep .p-no { font-family: var(--font-mono); font-size: 12px; color: var(--gold-ink); letter-spacing: .1em; margin-bottom: 6px; }
+  .pstep b { font-size: 15.5px; }
+  .pstep p { margin: 6px 0 0; font-size: 13.5px; color: var(--muted); line-height: 1.7; }
+
+  .callout {
+    background: var(--card); border: 1px solid var(--line); border-left: 3px solid var(--teal);
+    border-radius: 10px; padding: 16px 20px; margin: 24px 0 0; box-shadow: var(--shadow);
+    font-size: 14.5px;
+  }
+  .callout p { margin: 0; }
+  footer { margin: 56px 0 40px; padding-top: 18px; border-top: 1px solid var(--line); font-size: 12.5px; color: var(--muted); font-family: var(--font-mono); }
+
+  @media (max-width: 760px) {
+    .hero { grid-template-columns: 1fr; padding-top: 36px; }
+    .hero-grid { max-width: 280px; }
+  }
+  @media (prefers-reduced-motion: reduce) { * { transition: none !important; } }
+</style>
+
+<div class="wrap">
+  <div class="topbar">
+    <span class="logo"><b>LLM</b><span class="dot">·</span>inference<span class="dot">·</span>study <span style="opacity:.6">/ hub</span></span>
+    <span class="spacer"></span>
+    <div class="theme-seg" id="lang-seg" role="group" aria-label="Language">
+      <button data-lang="zh">中文</button>
+      <button data-lang="en" class="on">EN</button>
+    </div>
+    <div class="theme-seg" id="theme-seg" role="group" aria-label="Theme">
+      <button data-theme-set="auto">Auto</button>
+      <button data-theme-set="light">Light</button>
+      <button data-theme-set="dark">Dark</button>
+    </div>
+  </div>
+
+  <div class="hero">
+    <div>
+      <p class="eyebrow">LLM Inference Study · Four Engines, One Standard</p>
+      <h1>The LLM Inference<br><span class="gold">Study Hub</span></h1>
+      <p class="lead">Four deep study guides built to one standard: interactive animations for the mechanisms, pseudocode-level source walkthroughs, paper references and term tooltips, checkable progress. From the throughput kings of the datacenter to single-file inference on a laptop — the four engines most worth learning today.</p>
+      <div class="chips">
+        <span class="chip">4 guides · <b>22 chapters</b></span>
+        <span class="chip"><b>11</b> interactive animations</span>
+        <span class="chip">中文 / English</span>
+        <span class="chip">Updated <b>2026-07</b></span>
+      </div>
+    </div>
+    <div>
+      <div class="hero-grid" id="hero-grid" aria-hidden="true"></div>
+      <div class="hero-cap">Paged KV cache · ambient animation</div>
+    </div>
+  </div>
+
+  <h2>The four guides</h2>
+  <p class="h2sub">Start with vLLM to build the complete foundation (it covers everything the engines share); the other guides focus on what makes each engine unique, cross-referencing shared concepts. Each card shows your progress (saved in this browser).</p>
+  <div class="guide-cards">
+    <a class="gcard xguide" data-guide="vllm" href="vllm-en.html" style="--accent: var(--gold)">
+      <span class="g-eyebrow">UC Berkeley · the de-facto standard</span>
+      <span class="g-title">vLLM</span>
+      <span class="g-tag">The most widely used open-source engine. PagedAttention, continuous batching, the V1 unified scheduler — all the shared foundations are taught here.</span>
+      <span class="g-meta">6 chapters + appendix · 5 animations · 9 figures · 49 terms</span>
+      <span class="g-progress"><span class="g-bar"><i data-pbar="vllm"></i></span><span class="g-plabel" data-plabel="vllm">…</span></span>
+    </a>
+    <a class="gcard xguide" data-guide="sglang" href="sglang-en.html" style="--accent: var(--teal)">
+      <span class="g-eyebrow">LMSYS · the worthy rival</span>
+      <span class="g-title">SGLang</span>
+      <span class="g-tag">Trades the throughput crown with vLLM on different bets: RadixAttention tree caching, cache-aware scheduling, jump-forward decoding, early large-scale EP.</span>
+      <span class="g-meta">6 chapters + appendix · 3 new animations · side-by-side with vLLM</span>
+      <span class="g-progress"><span class="g-bar"><i data-pbar="sglang"></i></span><span class="g-plabel" data-plabel="sglang">…</span></span>
+    </a>
+    <a class="gcard xguide" data-guide="trtllm" href="trtllm-en.html" style="--accent: var(--green)">
+      <span class="g-eyebrow">NVIDIA · the compilation philosophy</span>
+      <span class="g-title">TensorRT-LLM</span>
+      <span class="g-tag">Compile-time optimization at its limit: kernel tactic racing, FP8/NVFP4 hardware quantization, the Triton Server / Dynamo enterprise stack.</span>
+      <span class="g-meta">5 chapters + appendix · 1 new animation · quantization in depth</span>
+      <span class="g-progress"><span class="g-bar"><i data-pbar="trtllm"></i></span><span class="g-plabel" data-plabel="trtllm">…</span></span>
+    </a>
+    <a class="gcard xguide" data-guide="llamacpp" href="llamacpp-en.html" style="--accent: var(--purple)">
+      <span class="g-eyebrow">ggml · the edge philosophy</span>
+      <span class="g-title">llama.cpp</span>
+      <span class="g-tag">The zero-dependency C/C++ standard for the edge: the GGUF format and its quantization zoo, CPU/Metal/GPU hybrid inference, the bedrock of Ollama.</span>
+      <span class="g-meta">5 chapters + appendix · 2 new animations · GGUF in depth</span>
+      <span class="g-progress"><span class="g-bar"><i data-pbar="llamacpp"></i></span><span class="g-plabel" data-plabel="llamacpp">…</span></span>
+    </a>
+  </div>
+
+  <h2>Where each one stands</h2>
+  <p class="h2sub">Two axes locate all four engines: deployment target (datacenter ↔ edge device) and optimization philosophy (runtime scheduling ↔ compile-time optimization).</p>
+  <div class="fig">
+    <svg viewBox="0 0 680 360" role="img" aria-label="Positioning quadrant of the four inference engines">
+      <line x1="60" y1="180" x2="640" y2="180" class="svg-arrow"/>
+      <line x1="340" y1="30" x2="340" y2="330" class="svg-arrow"/>
+      <text x="66" y="170" class="svg-small">datacenter · throughput-first</text>
+      <text x="634" y="170" text-anchor="end" class="svg-small">edge device · portability-first</text>
+      <text x="348" y="42" class="svg-small">runtime scheduling · flexible</text>
+      <text x="348" y="324" class="svg-small">compile-time · maximum perf</text>
+
+      <circle cx="180" cy="100" r="10" fill="var(--gold)"/>
+      <text x="180" y="78" text-anchor="middle" class="svg-label">vLLM</text>
+      <text x="180" y="126" text-anchor="middle" class="svg-small">broadest ecosystem</text>
+
+      <circle cx="262" cy="120" r="10" fill="var(--teal)"/>
+      <text x="262" y="147" text-anchor="middle" class="svg-small">strong for agents/multi-turn</text>
+      <text x="262" y="103" text-anchor="end" class="svg-label" dx="-14">SGLang</text>
+
+      <circle cx="170" cy="270" r="10" fill="var(--green)"/>
+      <text x="170" y="248" text-anchor="middle" class="svg-label">TensorRT-LLM</text>
+      <text x="170" y="296" text-anchor="middle" class="svg-small">NVIDIA peak perf · enterprise</text>
+
+      <circle cx="540" cy="210" r="10" fill="var(--purple)"/>
+      <text x="540" y="188" text-anchor="middle" class="svg-label">llama.cpp</text>
+      <text x="540" y="236" text-anchor="middle" class="svg-small">zero deps · runs anywhere</text>
+    </svg>
+    <p class="fig-cap">vLLM and SGLang share the "datacenter + runtime scheduling" quadrant — a natural pair to study side by side; TensorRT-LLM trades compile-time effort for peak performance; llama.cpp owns the edge — complement, not competitor.</p>
+  </div>
+
+  <h2>Selection cheat sheet</h2>
+  <p class="h2sub">To judge whether an engine deserves your time, ask four questions: how does it manage the KV cache? How does it batch? Where do its kernels come from? Who is it for?</p>
+  <div class="table-scroll">
+    <table>
+      <thead><tr><th></th><th>vLLM</th><th>SGLang</th><th>TensorRT-LLM</th><th>llama.cpp</th></tr></thead>
+      <tbody>
+        <tr><td>KV cache</td><td>paged + prefix hash chain</td><td>paged + RadixAttention tree</td><td>paged (compile-time layout)</td><td>unified buffer + context shift</td></tr>
+        <tr><td>Batching</td><td>continuous + unified token budget</td><td>continuous + cache-aware reorder</td><td>in-flight fused batching</td><td>server multi-slot concurrency</td></tr>
+        <tr><td>Kernels</td><td>FlashAttention/FlashInfer + Triton + torch.compile</td><td>deep FlashInfer binding + torch.compile</td><td>hand-written CUDA + compile-time tactic tuning</td><td>hand-written SIMD/Metal/CUDA (ggml)</td></tr>
+        <tr><td>Structured output</td><td>xgrammar bitmask</td><td>compressed FSM + jump-forward</td><td>guided decoding</td><td>GBNF grammars (the originator)</td></tr>
+        <tr><td>Typical scenario</td><td>general server deployment</td><td>agent workflows / multi-turn / big MoE</td><td>NVIDIA peak throughput / enterprise</td><td>local / edge / privacy-sensitive</td></tr>
+        <tr><td>Learning value</td><td>all the shared foundations</td><td>an elegant second answer to the same problems</td><td>the view from the compilation ceiling</td><td>quantization craft + the edge perspective</td></tr>
+      </tbody>
+    </table>
+  </div>
+
+  <h2>Suggested learning path</h2>
+  <div class="path">
+    <div class="pstep">
+      <div class="p-no">STEP 1 · Foundation</div>
+      <b>vLLM, all six chapters</b>
+      <p>Physical intuition, paged memory, scheduling, acceleration, source methodology — master this and nine-tenths of every other engine transfers.</p>
+    </div>
+    <div class="pstep">
+      <div class="p-no">STEP 2 · Contrast</div>
+      <b>SGLang, close reading</b>
+      <p>Focus on RadixAttention and cache-aware scheduling: one prefix-reuse problem, two data structures — learn the design space's trade-offs.</p>
+    </div>
+    <div class="pstep">
+      <div class="p-no">STEP 3 · By direction</div>
+      <b>TRT-LLM or llama.cpp</b>
+      <p>Peak NVIDIA performance and enterprise stacks → TensorRT-LLM; edge, privacy, or quantization craft → llama.cpp. Or read both positioning chapters first.</p>
+    </div>
+  </div>
+  <div class="callout">
+    <p><strong>One reminder</strong>: don't hoard frameworks. Inference engines share their core ideas; "master one + contrast one + know the rest" beats shallow passes over all four. Each guide's first chapter includes a "when to choose it / when not to" verdict.</p>
+  </div>
+
+  <footer>
+    Progress, notes and comments live in this browser · each guide stores independently · content baseline 2026-07 (per-guide version notes inside)
+  </footer>
+</div>
+
+<script>
+(function () {
+  "use strict";
+  var REDUCED = false;
+  try { REDUCED = window.matchMedia("(prefers-reduced-motion: reduce)").matches; } catch (e) {}
+
+  var THEME_KEY = "vllm-study-theme";
+  var seg = document.getElementById("theme-seg");
+  function applyTheme(v) {
+    if (v === "light" || v === "dark") document.documentElement.setAttribute("data-theme", v);
+    else document.documentElement.removeAttribute("data-theme");
+    seg.querySelectorAll("button").forEach(function (b) {
+      b.classList.toggle("on", b.getAttribute("data-theme-set") === (v || "auto"));
+    });
+  }
+  var savedTheme = "auto";
+  try { savedTheme = localStorage.getItem(THEME_KEY) || "auto"; } catch (e) {}
+  applyTheme(savedTheme);
+  seg.addEventListener("click", function (ev) {
+    var b = ev.target.closest("[data-theme-set]");
+    if (!b) return;
+    var v = b.getAttribute("data-theme-set");
+    try { localStorage.setItem(THEME_KEY, v); } catch (e) {}
+    applyTheme(v);
+  });
+
+  var SELF_GUIDE = "hub", SELF_LANG = "en";
+  var GUIDE_URLS = {
+    hub:      { zh: "index.html",    en: "en.html",          zhU: "https://claude.ai/code/artifact/f081081a-cb40-46cc-baee-140bf35bb78c", enU: "https://claude.ai/code/artifact/5e8b9d32-3364-4abb-bbbf-0fca6da9fd59" },
+    vllm:     { zh: "vllm.html",     en: "vllm-en.html",     zhU: "https://claude.ai/code/artifact/a84a1ae4-54f1-43ac-a00a-d0c4840fdb0f", enU: "https://claude.ai/code/artifact/594701e4-8728-4cea-a30a-edf9e34a97d5" },
+    sglang:   { zh: "sglang.html",   en: "sglang-en.html",   zhU: "https://claude.ai/code/artifact/b84a300e-38eb-4694-9354-b0edfba4d406", enU: "https://claude.ai/code/artifact/7603a152-73e9-482e-b006-5ccc158df49e" },
+    trtllm:   { zh: "trtllm.html",   en: "trtllm-en.html",   zhU: "https://claude.ai/code/artifact/f02ef9ea-0051-423c-8238-b18cc9e888b1", enU: "https://claude.ai/code/artifact/98381b07-955d-4253-8b75-c81bbe943e7e" },
+    llamacpp: { zh: "llamacpp.html", en: "llamacpp-en.html", zhU: "https://claude.ai/code/artifact/64ca9c12-1fcb-490b-9656-25816c7627fb", enU: "https://claude.ai/code/artifact/023c97e7-c6b2-4484-b970-10455e741184" }
+  };
+  function guideHref(guide, lang) {
+    var g = GUIDE_URLS[guide];
+    if (!g) return null;
+    var onClaude = /claude\.(ai|com)$/.test(location.hostname);
+    var t = onClaude ? (lang === "en" ? g.enU : g.zhU) : (lang === "en" ? g.en : g.zh);
+    return t || null;
+  }
+  document.getElementById("lang-seg").addEventListener("click", function (ev) {
+    var b = ev.target.closest("[data-lang]");
+    if (!b || b.classList.contains("on")) return;
+    var t = guideHref(SELF_GUIDE, b.getAttribute("data-lang"));
+    if (t) location.href = t;
+  });
+  document.querySelectorAll("a.xguide").forEach(function (a) {
+    var t = guideHref(a.getAttribute("data-guide"), SELF_LANG);
+    if (t) a.setAttribute("href", t);
+  });
+
+  var GUIDES = {
+    vllm:     { key: "vllm-study-progress", total: 32 },
+    sglang:   { key: "sgl-study-progress",  total: 30 },
+    trtllm:   { key: "trt-study-progress",  total: 25 },
+    llamacpp: { key: "lcpp-study-progress", total: 25 }
+  };
+  Object.keys(GUIDES).forEach(function (gid) {
+    var g = GUIDES[gid], done = 0;
+    try {
+      var data = JSON.parse(localStorage.getItem(g.key)) || {};
+      Object.keys(data).forEach(function (ch) {
+        (data[ch] || []).forEach(function (v) { if (v) done++; });
+      });
+    } catch (e) {}
+    var bar = document.querySelector('[data-pbar="' + gid + '"]');
+    var label = document.querySelector('[data-plabel="' + gid + '"]');
+    if (bar) bar.style.width = Math.min(100, Math.round(done / g.total * 100)) + "%";
+    if (label) label.textContent = done > 0 ? (done + " / " + g.total + " done") : "not started · " + g.total + " checklist items";
+  });
+
+  (function () {
+    var grid = document.getElementById("hero-grid");
+    if (!grid) return;
+    var N = 72, cells = [];
+    for (var j = 0; j < N; j++) {
+      var d = document.createElement("i");
+      grid.appendChild(d); cells.push(d);
+    }
+    var seed = 42;
+    function rnd() { seed = (seed * 1664525 + 1013904223) >>> 0; return seed / 4294967296; }
+    var colors = ["gold", "teal", "purple"];
+    for (var t0 = 0; t0 < 26; t0++) cells[Math.floor(rnd() * N)].className = colors[Math.floor(rnd() * 3)];
+    if (REDUCED) return;
+    setInterval(function () {
+      if (document.hidden) return;
+      for (var k = 0; k < 3; k++) {
+        var i = Math.floor(rnd() * N);
+        cells[i].className = rnd() < 0.42 ? "" : colors[Math.floor(rnd() * 3)];
+      }
+    }, 700);
+  })();
+})();
+</script>

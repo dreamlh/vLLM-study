@@ -1,0 +1,275 @@
+<!-- ================================================================
+     0x05 Chapter 5 · Source Deep Dive
+================================================================ -->
+<section class="stage" id="c5">
+  <header class="stage-head">
+    <div class="wrap">
+      <p class="eyebrow">Chapter 5 · 0x05 · Source Dive</p>
+      <h1>Source deep dive: follow one request end to end</h1>
+      <div class="stage-meta">
+        <span>Suggested time <b>4~6 weeks</b></span>
+        <span>Outcome <b>draw the request lifecycle from memory</b></span>
+      </div>
+    </div>
+  </header>
+
+  <div class="wrap">
+    <div class="toc">
+      <p class="toc-title">In this chapter</p>
+      <ol>
+        <li><a href="#c5-1"><span class="tno">5.1</span>Setup: code you can navigate and break into</a></li>
+        <li><a href="#c5-2"><span class="tno">5.2</span>The skeleton: two processes, one message queue</a></li>
+        <li><a href="#c5-3"><span class="tno">5.3</span>The main quest: a request's life in seven stations</a></li>
+        <li><a href="#c5-4"><span class="tno">5.4</span>Close reading: Scheduler.schedule()</a></li>
+        <li><a href="#c5-5"><span class="tno">5.5</span>Close reading: KVCacheManager &amp; BlockPool</a></li>
+        <li><a href="#c5-6"><span class="tno">5.6</span>The execution layer: ModelRunner &amp; Sampler</a></li>
+        <li><a href="#c5-7"><span class="tno">5.7</span>Model definitions, TP layers, and methodology</a></li>
+      </ol>
+    </div>
+
+    <p class="lead">The most effective way to read vLLM's source is not directory order — it's <strong>tracing one request's complete lifecycle top-down</strong>, then doing pseudocode-level close readings of the two core classes (Scheduler, KVCacheManager). Every concept from the previous three chapters lands on a concrete class and function here.</p>
+
+    <h2 id="c5-1"><span class="hnum">5.1</span>Setup: code you can navigate and break into</h2>
+    <pre class="code"><code>git clone https://github.com/vllm-project/vllm.git &amp;&amp; cd vllm
+<span class="cm"># editable install + reuse precompiled CUDA kernels (skip the 30-min build)</span>
+VLLM_USE_PRECOMPILED=1 uv pip install -e .</code></pre>
+    <p>Python changes take effect immediately. Two switches that make debuggers pleasant: <code>VLLM_ENABLE_V1_MULTIPROCESSING=0</code> runs the engine <strong>in-process</strong> (breakpoints hit directly, no child attaching); <code>--enforce-eager</code> disables compilation and CUDA Graphs (clean stacks, accurate line numbers). Keep a minimal 2-prompt offline script around as your probe.</p>
+
+    <h2 id="c5-2"><span class="hnum">5.2</span>The skeleton: two processes, one message queue</h2>
+    <p>V1's most consequential architectural decision: split the engine into <strong>two processes</strong> connected by ZeroMQ. CPU-heavy work (HTTP, tokenize, detokenize) is fully isolated from the GPU scheduling loop — every millisecond of the EngineCore busy loop is precious and must not be blocked by Python string handling; detokenizing one long output can take milliseconds, and in-process it would stall every request's decode by a beat.</p>
+
+    <div class="fig">
+      <svg viewBox="0 0 680 300" role="img" aria-label="V1 two-process architecture">
+        <rect x="8" y="34" width="300" height="216" rx="12" fill="none" stroke="var(--teal)" stroke-dasharray="5 4" opacity=".7"/>
+        <text x="20" y="24" class="svg-small" fill="var(--teal-ink)">PROCESS 0 · API SERVER (CPU-heavy)</text>
+        <rect x="24" y="50" width="268" height="44" rx="8" class="svg-box"/>
+        <text x="36" y="77" class="svg-label">FastAPI · OpenAI-compatible routes</text>
+        <rect x="24" y="106" width="268" height="44" rx="8" class="svg-box"/>
+        <text x="36" y="126" class="svg-label">AsyncLLM</text>
+        <text x="36" y="143" class="svg-small">async_llm.py · request orchestration</text>
+        <rect x="24" y="162" width="128" height="72" rx="8" class="svg-box"/>
+        <text x="36" y="185" class="svg-label" font-size="12.5">Processor</text>
+        <text x="36" y="202" class="svg-small">tokenize</text>
+        <text x="36" y="217" class="svg-small">multimodal prep</text>
+        <rect x="164" y="162" width="128" height="72" rx="8" class="svg-box"/>
+        <text x="176" y="185" class="svg-label" font-size="12.5">OutputProcessor</text>
+        <text x="176" y="202" class="svg-small">detokenize</text>
+        <text x="176" y="217" class="svg-small">delta streaming</text>
+
+        <rect x="372" y="34" width="300" height="216" rx="12" fill="none" stroke="var(--gold)" stroke-dasharray="5 4" opacity=".8"/>
+        <text x="384" y="24" class="svg-small" fill="var(--gold-ink)">PROCESS 1 · ENGINECORE (GPU busy loop)</text>
+        <rect x="388" y="50" width="268" height="44" rx="8" class="svg-box"/>
+        <text x="400" y="70" class="svg-label">Scheduler</text>
+        <text x="400" y="87" class="svg-small">scheduler.py · token budgeting</text>
+        <rect x="388" y="106" width="268" height="44" rx="8" class="svg-box"/>
+        <text x="400" y="126" class="svg-label">KVCacheManager + BlockPool</text>
+        <text x="400" y="143" class="svg-small">paging · prefix hashing · refcounts</text>
+        <rect x="388" y="162" width="268" height="72" rx="8" class="svg-box"/>
+        <text x="400" y="185" class="svg-label">Executor → Worker → ModelRunner</text>
+        <text x="400" y="203" class="svg-small">worker/gpu_model_runner.py</text>
+        <text x="400" y="219" class="svg-small">forward → sampler → sampled token ids</text>
+
+        <path class="svg-arrow" d="M310 120 L 366 120"/>
+        <path class="svg-arrow" d="M366 160 L 310 160"/>
+        <polygon class="svg-arrowhead" points="366,116 374,120 366,124"/>
+        <polygon class="svg-arrowhead" points="310,156 302,160 310,164"/>
+        <text x="316" y="112" class="svg-small">ZeroMQ</text>
+        <text x="316" y="180" class="svg-small">token ids</text>
+        <text x="20" y="282" class="svg-small">· With TP, Worker × N (one per GPU); API servers can also scale out — both sides scale independently</text>
+      </svg>
+      <p class="fig-cap"><b>The two sides exchange only lightweight token-id messages.</b> The official <a class="ref" href="https://docs.vllm.ai/en/latest/design/arch_overview.html">Architecture Overview</a> and the <a class="ref" href="https://blog.vllm.ai/2025/01/27/v1-alpha-release.html">V1 release post</a> are this chapter's canonical companions — read both before starting.</p>
+    </div>
+    <p>A few architectural details that save wandering: ① the API side talks to the engine through the <strong>EngineCoreClient</strong> abstraction — one interface, three implementations: in-process inline (debugging; that's what <code>VLLM_ENABLE_V1_MULTIPROCESSING=0</code> selects), multiprocess ZMQ, and multi-engine data-parallel — which is exactly why breakpoints do or don't hit; ② cross-process messages use <strong>msgpack</strong> (faster and safer than pickle), with large tensor-ish payloads (multimodal embeddings) taking a shared-memory side channel; ③ the offline <code>LLM</code> class and <code>vllm serve</code> share the same EngineCore — offline just wraps AsyncLLM in a synchronous shell, so scheduling behavior you debug offline matches production exactly; ④ at high QPS a single API process's tokenize/detokenize becomes the bottleneck, so V1 supports several API processes sharing one engine (<code>--api-server-count</code>) — the concrete form of "both sides scale independently".</p>
+
+    <h2 id="c5-3"><span class="hnum">5.3</span>The main quest: a request's life in seven stations</h2>
+    <p>Below is every station a chat request passes through. <strong>Treat it as your reading order</strong>: open each file, find the entry function, stop once with the debugger, and inspect the key data structure in parentheses:</p>
+
+    <div class="lifecycle">
+      <div class="lc-step teal">
+        <div class="lc-rail"><span class="lc-dot">1</span><span class="lc-line"></span></div>
+        <div class="lc-body">
+          <div class="lc-title">HTTP entry <code>entrypoints/openai/api_server.py</code><span class="lc-proc">API process</span></div>
+          <div class="lc-desc">FastAPI routes parse the OpenAI-format request, apply the chat template, and call AsyncLLM's <code>generate()</code> for an async stream.</div>
+        </div>
+      </div>
+      <div class="lc-step teal">
+        <div class="lc-rail"><span class="lc-dot">2</span><span class="lc-line"></span></div>
+        <div class="lc-body">
+          <div class="lc-title">Input processing <code>v1/engine/processor.py</code><span class="lc-proc">API process</span></div>
+          <div class="lc-desc">Tokenize, validate lengths, preprocess multimodal inputs; pack an <code>EngineCoreRequest</code> (read this dataclass — it IS the cross-process protocol) and send it over ZeroMQ.</div>
+        </div>
+      </div>
+      <div class="lc-step">
+        <div class="lc-rail"><span class="lc-dot">3</span><span class="lc-line"></span></div>
+        <div class="lc-body">
+          <div class="lc-title">Engine busy loop <code>v1/engine/core.py</code><span class="lc-proc">EngineCore process</span></div>
+          <div class="lc-desc"><code>EngineCore.run_busy_loop()</code> — the engine's heartbeat: receive new requests → <code>step()</code> → send results, forever. Everything below happens <strong>once per step</strong>.</div>
+        </div>
+      </div>
+      <div class="lc-step">
+        <div class="lc-rail"><span class="lc-dot">4</span><span class="lc-line"></span></div>
+        <div class="lc-body">
+          <div class="lc-title">Scheduling <code>v1/core/sched/scheduler.py</code><span class="lc-proc">EngineCore process</span></div>
+          <div class="lc-desc"><code>Scheduler.schedule()</code> emits a <code>SchedulerOutput</code>: how many tokens each request computes this step, plus block-table deltas. Read line by line in §5.4.</div>
+        </div>
+      </div>
+      <div class="lc-step">
+        <div class="lc-rail"><span class="lc-dot">5</span><span class="lc-line"></span></div>
+        <div class="lc-body">
+          <div class="lc-title">Memory bookkeeping <code>v1/core/kv_cache_manager.py</code><span class="lc-proc">EngineCore process</span></div>
+          <div class="lc-desc">Called inline by the scheduler: <code>get_computed_blocks()</code> checks prefix-cache hits, <code>allocate_slots()</code> claims new blocks. Close reading in §5.5.</div>
+        </div>
+      </div>
+      <div class="lc-step">
+        <div class="lc-rail"><span class="lc-dot">6</span><span class="lc-line"></span></div>
+        <div class="lc-body">
+          <div class="lc-title">Model execution <code>v1/worker/gpu_model_runner.py</code><span class="lc-proc">GPU</span></div>
+          <div class="lc-desc"><code>execute_model()</code>: build the flattened inputs and attention metadata per the schedule (the block table reaches the kernel here), run forward, let the Sampler draw token ids, return a <code>ModelRunnerOutput</code>.</div>
+        </div>
+      </div>
+      <div class="lc-step teal">
+        <div class="lc-rail"><span class="lc-dot">7</span></div>
+        <div class="lc-body">
+          <div class="lc-title">Streaming back <code>v1/engine/output_processor.py</code><span class="lc-proc">API process</span></div>
+          <div class="lc-desc">Token ids return to the API process; incremental detokenization, stop-condition checks, SSE to the client. On finish, the engine is told to free the request's blocks (refcount −1, into the cache pool for reuse).</div>
+        </div>
+      </div>
+    </div>
+
+    <div class="table-scroll">
+      <table>
+        <thead><tr><th>Path</th><th>Contents</th><th>Priority</th></tr></thead>
+        <tbody>
+          <tr><td><code>vllm/v1/engine/</code></td><td>AsyncLLM, EngineCore, input/output processing — orchestration</td><td>★★★</td></tr>
+          <tr><td><code>vllm/v1/core/sched/</code></td><td>the scheduler and SchedulerOutput structures</td><td>★★★</td></tr>
+          <tr><td><code>vllm/v1/core/</code></td><td>KVCacheManager, BlockPool, prefix-hash utilities</td><td>★★★</td></tr>
+          <tr><td><code>vllm/v1/worker/</code></td><td>GPU Worker and ModelRunner — the execution core</td><td>★★☆</td></tr>
+          <tr><td><code>vllm/v1/attention/backends/</code></td><td>adapters for attention kernels (metadata builders)</td><td>★☆☆</td></tr>
+          <tr><td><code>vllm/model_executor/models/</code></td><td>300+ model definitions; start at <code>llama.py</code></td><td>★★☆</td></tr>
+          <tr><td><code>vllm/model_executor/layers/</code></td><td>tensor-parallel layers, quantized layers, RoPE, Sampler</td><td>★★☆</td></tr>
+          <tr><td><code>vllm/entrypoints/</code></td><td>CLI and the OpenAI-compatible server</td><td>★☆☆</td></tr>
+          <tr><td><code>vllm/distributed/</code></td><td>process groups, TP/PP primitives, custom allreduce</td><td>Ch. 6</td></tr>
+          <tr><td><code>csrc/</code></td><td>C++/CUDA kernel sources (paged attention, etc.)</td><td>optional</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p style="font-size:14px; color:var(--muted)">Paths reflect v0.2x and may shift between minor versions; when they don't match, <code>git grep</code> the class name.</p>
+
+    <h2 id="c5-4"><span class="hnum">5.4</span>Close reading: Scheduler.schedule()</h2>
+    <p>The single most rewarding function in the project. Take this pseudocode skeleton with you — the real code is this plus edge handling (speculative draft tokens, structured-output automaton state, encoder budgets, …):</p>
+    <pre class="code"><code><span class="kw">def</span> schedule() -&gt; SchedulerOutput:
+    budget = max_num_batched_tokens          <span class="cm"># this step's token budget</span>
+
+    <span class="cm"># ── first priority: the running queue (keep admitted requests flowing) ──</span>
+    <span class="kw">for</span> req <span class="kw">in</span> running:
+        n = min(req.tokens_remaining, budget)  <span class="cm"># decode: n=1; unfinished prompt: next chunk</span>
+        <span class="kw">while</span> <span class="kw">not</span> kv.allocate_slots(req, n): <span class="cm"># out of blocks → preempt someone</span>
+            victim = running.pop_lowest_priority()
+            kv.free(victim); victim → head of waiting   <span class="cm"># free all blocks, recompute later</span>
+            <span class="kw">if</span> victim <span class="kw">is</span> req: <span class="kw">break</span>            <span class="cm"># we got kicked ourselves; skip this step</span>
+        schedule req <span class="kw">for</span> n tokens; budget -= n
+
+    <span class="cm"># ── second priority: the waiting queue (admit only with leftover budget) ──</span>
+    <span class="kw">for</span> req <span class="kw">in</span> waiting:                       <span class="cm"># FCFS or priority order</span>
+        <span class="kw">if</span> len(running) == max_num_seqs <span class="kw">or</span> budget == 0: <span class="kw">break</span>
+        cached = kv.get_computed_blocks(req)  <span class="cm"># prefix-cache hits are free</span>
+        n = min(req.prompt_len - cached, budget)
+        <span class="kw">if</span> <span class="kw">not</span> kv.allocate_slots(req, n): <span class="kw">break</span>
+        req → running; schedule req <span class="kw">for</span> n tokens; budget -= n
+
+    <span class="kw">return</span> SchedulerOutput({req_id: n, ...}, block_table_deltas, ...)</code></pre>
+    <p>Verify Chapter 3 against it: the unified token budget (§3.4); chunked prefill = "a request whose prompt isn't done claims one chunk per step" (§3.5); preemption = the chain reaction of a failed allocation (§3.4); prefix cache consulted at admission (§3.6). <strong>The test of understanding: given a running/waiting snapshot and a budget, you can hand-compute the step's allocation table.</strong> The companion tests in <code>tests/v1/core/test_scheduler.py</code> are exactly such scenarios — use them as self-checks.</p>
+    <p>Anchors for the real code: the core carrier is <code>num_scheduled_tokens: dict[str, int]</code> (the allocation table itself); newly admitted and continuing requests are described separately in <code>SchedulerOutput</code> (newcomers need the full prompt and sampling params, continuers only deltas — keeping cross-process messages small); and <code>update_from_output()</code> is schedule()'s second half — after the model runs, it appends each request's new tokens, advances structured-output automata, and decides completion. Together the pair forms the scheduler's full duty cycle. With speculation on, accepted draft tokens also enter the budget (verifying k drafts means scheduling k+1 tokens for that request) — map the <code>spec_token_ids</code> branches back to §4.1.</p>
+
+    <h2 id="c5-5"><span class="hnum">5.5</span>Close reading: KVCacheManager &amp; BlockPool</h2>
+    <p>Three data structures carry the whole paging system (<code>v1/core/block_pool.py</code>, <code>kv_cache_utils.py</code>):</p>
+    <ul>
+      <li><strong><code>KVCacheBlock</code></strong>: a physical block's metadata — <code>block_id</code>, <code>ref_cnt</code> (how many requests use it), <code>block_hash</code> (§3.6's cumulative hash; None while unfilled), and doubly-linked prev/next pointers.</li>
+      <li><strong>The free queue (free_block_queue)</strong>: a doubly-linked list of all blocks with <code>ref_cnt==0</code>. Head = least recently used. <strong>The elegance: free blocks keep their hashes and can be "revived" by a hit</strong> — the list is simultaneously the free list and the LRU cache.</li>
+      <li><strong>The hash index (cached_block_hash_to_block)</strong>: hash → block dict; a prefix-cache lookup is just a dict lookup.</li>
+    </ul>
+    <p>The two core operations:</p>
+    <pre class="code"><code><span class="kw">def</span> get_computed_blocks(req):          <span class="cm"># admission-time prefix matching</span>
+    <span class="kw">for</span> each_full_block_hash <span class="kw">in</span> req.hash_chain:
+        <span class="kw">if</span> hash <span class="kw">in</span> index: hit_block.ref_cnt += 1   <span class="cm"># if on the free queue, unlink (revive)</span>
+        <span class="kw">else</span>: <span class="kw">break</span>                     <span class="cm"># chained hashes: one break kills the rest</span>
+    <span class="kw">return</span> hit_blocks
+
+<span class="kw">def</span> allocate_slots(req, n_tokens):     <span class="cm"># claim blocks for new tokens</span>
+    needed = blocks_for(n_tokens)
+    <span class="kw">if</span> len(free_queue) &lt; needed: <span class="kw">return</span> <span class="kw">False</span>  <span class="cm"># → triggers scheduler preemption</span>
+    pop blocks from queue head (least recently used first):
+        <span class="kw">if</span> block still carries an old hash: delete <span class="kw">from</span> index   <span class="cm"># ← LRU eviction happens here</span>
+        block.ref_cnt = 1; append to req's block table
+    newly filled blocks: compute hash, register in index     <span class="cm"># ← cache entries are born here</span></code></pre>
+    <p><strong>Eviction is not a background task — it's a side effect of allocation</strong>, which is what makes prefix caching "zero-overhead" (§3.6.2). Self-check after reading: why do a finished request's blocks join the <strong>tail</strong> of the queue? (Answer: just-used blocks are the "hottest" and should be evicted last.)</p>
+    <p>Three more anchors: ① <strong>BlockHash composition</strong> maps one-to-one to §3.6.1's formula — parent hash + the block's token tuple + extra keys (multimodal hashes, LoRA id, cache_salt); find the packing function in <code>kv_cache_utils.py</code>; ② the pool has a special <strong>null_block</strong> (block 0) as a placeholder — e.g. sliding windows point out-of-window positions at it to avoid holes in the page table; ③ each request's block list is tracked by request id and freed as one unit (<code>free()</code>: refcount −1, join tail) — grep one request_id through these three spots and the allocate-use-release loop closes. Hybrid models (sliding-window/Mamba layers) replicate the whole structure into several "KV cache groups" (§3.6.3); on a first read, follow the single-group path.</p>
+
+    <h2 id="c5-6"><span class="hnum">5.6</span>The execution layer: ModelRunner &amp; Sampler</h2>
+    <p><code>gpu_model_runner.py</code> turns a SchedulerOutput into one GPU forward pass. Three mechanisms worth watching for:</p>
+    <ul>
+      <li><strong>Flattened inputs</strong>: all tokens to compute this step concatenate into one 1-D stream (§3.3's selective batching) — R1's 320 + R2's 1 + …; attention metadata records each request's boundaries and block tables for the variable-length kernels.</li>
+      <li><strong>Persistent batch</strong>: the batch's tensor state (token ids, positions, sampling params) lives on the GPU and is modified incrementally as requests come and go — avoiding a full input rebuild per step.</li>
+      <li><strong>The Sampler</strong>: logits → penalties → temperature → top-k/p → sample. Requests carry different parameters, handled with tensorized row-wise batching; the structured-output grammar bitmask applies here too (§2.3.2).</li>
+    </ul>
+    <p>Observation method: breakpoint at <code>execute_model()</code>, print <code>scheduler_output</code> and the input tensor shapes, and check them against your §5.4 hand-computed table — three chapters of theory close the loop in that moment.</p>
+    <details class="deep">
+      <summary>Deep dive: everything one execute_model() step does</summary>
+      <div class="deep-body">
+        <ol style="margin-bottom:0">
+          <li><strong>Sync batch state</strong>: apply SchedulerOutput's adds/removes to the <code>InputBatch</code> (persistent-batch incremental updates live here); copy new token ids into resident tensors.</li>
+          <li><strong>Build attention metadata</strong>: per-request seq_len, query offsets, block-table rows — packed into whichever backend's metadata struct is active (one builder per backend under <code>v1/attention/backends/</code> — §4.3's "adapter layer").</li>
+          <li><strong>Choose execution mode</strong>: batch shape lands on a captured bucket → replay the CUDA Graph; otherwise eager (§4.4).</li>
+          <li><strong>Forward</strong>: the model yields final-position hidden states; the LM head produces logits (sharded under TP — gather first).</li>
+          <li><strong>Sample</strong>: structured-output bitmask → penalties/temperature/top-k/p → sample. With speculation, the <strong>rejection sampler</strong> replaces this: parallel accept/reject over every request's k drafts (§4.1), emitting a variable number of tokens.</li>
+          <li><strong>Return</strong>: token ids copy back to CPU (pinned-memory async copy), packed as <code>ModelRunnerOutput</code> for the EngineCore.</li>
+        </ol>
+      </div>
+    </details>
+
+    <h2 id="c5-7"><span class="hnum">5.7</span>Model definitions, TP layers, and methodology</h2>
+    <p>Open <code>model_executor/models/llama.py</code> next to the HuggingFace version; vLLM rewrites models for exactly three reasons:</p>
+    <ul>
+      <li><strong>Parallel-layer substitution</strong>: <code>nn.Linear</code> becomes <code>QKVParallelLinear</code> (QKV merged + column-split), <code>MergedColumnParallelLinear</code> (gate/up merged), <code>RowParallelLinear</code> (row-split, allreduce at the exit). TP's communication structure hides in these class names — Chapter 6 opens that bill.</li>
+      <li><strong>Operator fusion</strong>: RMSNorm, RoPE, SiLU-mul use fused kernels; attention plugs into Chapter 4's backends.</li>
+      <li><strong>Weight-loading maps</strong>: <code>load_weights()</code> maps and shards HF checkpoint tensor names into the parallel layers — 80% of the work of adding a new model lives here (<a class="ref" href="https://docs.vllm.ai/en/latest/contributing/model/">official new-model guide</a>).</li>
+    </ul>
+    <details class="deep">
+      <summary>Deep dive: how the parallel layers shard and load</summary>
+      <div class="deep-body">
+        <p><strong>The logic of split directions</strong>: column-parallel splits the output dimension — QKV by head (each rank takes num_heads/tp Q heads and num_kv_heads/tp KV heads), gate/up by the intermediate dim; after a column split, each rank's subsequent computation is independent — <strong>no communication</strong>. Row-parallel splits the input dimension — o_proj and down_proj consume the previous step's sharded output, each rank produces a <strong>partial sum</strong>, and an AllReduce must add them up. Column→row pairs mean each layer communicates at exactly two points (Chapter 6's figure). The vocabulary works the same: <code>VocabParallelEmbedding</code> shards the table, and the LM head's sharded logits get gathered.</p>
+        <p><strong>Merged layers and the loading map</strong>: merging Q/K/V into one <code>QKVParallelLinear</code> and gate/up into <code>MergedColumnParallelLinear</code> turns three small GEMMs into one big one (GPUs eat big matrices, §1.3.3). The price is paid at load time: HF checkpoints store <code>q_proj/k_proj/v_proj</code> separately, and <code>load_weights()</code> uses the <code>stacked_params_mapping</code> table to write each into the right row segment of the merged matrix while slicing out its TP shard. When adding a new model, most bugs surface in this table — shape mismatches start here.</p>
+        <p><strong>When KV heads &lt; TP size</strong>: a GQA model with 8 KV heads on TP=16 can't divide evenly, so vLLM <strong>replicates</strong> KV heads across ranks (each copy serves several Q-head groups) and the KV cache grows accordingly — the origin of §2.4's "KV-head divisibility" caveat.</p>
+      </div>
+    </details>
+    <div class="callout teal">
+      <p class="co-title">Methodology, closing notes</p>
+      <ul>
+        <li><strong>Dynamic beats static</strong>: one debugger pass over a real request beats ten readings. Warm up with <a class="ref" href="https://github.com/GeeeekExplorer/nano-vllm">nano-vllm</a> — a ~1200-line miniature with paged KV and a scheduler, all organs present.</li>
+        <li><strong>Tests as documentation</strong>: <code>tests/v1/core/</code> constructs preemption, cache hits, chunking edge cases directly — the fastest source of behavioral truth.</li>
+        <li><strong>RFCs for the why</strong>: search issues for <code>[RFC]</code> — the V1 rewrite, spec decode, hybrid scheduling were all designed in public; first-hand material for "why is it this way".</li>
+        <li><strong>Notes in this repo</strong>: one markdown per station. Final deliverable: draw the seven-station lifecycle from memory, annotated with each station's key data structure.</li>
+      </ul>
+    </div>
+
+    <div class="notes" data-notes="c5">
+      <p class="cl-title">Chapter 5 · My notes</p>
+      <textarea placeholder="Your takeaways, questions, experiment data… auto-saved in this browser; export everything as Markdown from the sidebar."></textarea>
+    </div>
+
+    <div class="checklist" data-stage="c5">
+      <p class="cl-title">Chapter 5 · Checklist</p>
+      <label class="check-item"><input type="checkbox"><span>Editable source environment ready; breakpoints hit in single-process mode</span></label>
+      <label class="check-item"><input type="checkbox"><span>Read Scheduler.schedule(); can hand-compute allocations for a queue snapshot</span></label>
+      <label class="check-item"><input type="checkbox"><span>Read KVCacheManager and BlockPool; can explain how the free queue doubles as the LRU cache</span></label>
+      <label class="check-item"><input type="checkbox"><span>Inspected flattened inputs and attention metadata under a breakpoint</span></label>
+      <label class="check-item"><input type="checkbox"><span>Read llama.py against the HF version; can explain the three parallel-layer split directions</span></label>
+      <label class="check-item"><input type="checkbox"><span>Drew the request lifecycle from memory (this chapter's deliverable)</span></label>
+    </div>
+
+    <div class="pager">
+      <button data-goto="c4"><small>← 0x04</small>Ch. 4 · Inference Acceleration</button>
+      <button class="next" data-goto="c6"><small>0x06 →</small>Ch. 6 · Distributed &amp; Production</button>
+    </div>
+  </div>
+</section>

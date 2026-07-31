@@ -1,0 +1,262 @@
+<!-- ================================================================
+     0x03 Chapter 3 · Memory & Scheduling
+================================================================ -->
+<section class="stage" id="c3">
+  <header class="stage-head">
+    <div class="wrap">
+      <p class="eyebrow">Chapter 3 · 0x03 · Memory &amp; Scheduling</p>
+      <h1>Memory &amp; scheduling: vLLM's two pillars</h1>
+      <div class="stage-meta">
+        <span>Suggested time <b>2 weeks</b></span>
+        <span>Outcome <b>teach PagedAttention and continuous batching to someone else</b></span>
+      </div>
+    </div>
+  </header>
+
+  <div class="wrap">
+    <div class="toc">
+      <p class="toc-title">In this chapter</p>
+      <ol>
+        <li><a href="#c3-1"><span class="tno">3.1</span>Quantifying the problem: where memory goes to waste</a></li>
+        <li><a href="#c3-2"><span class="tno">3.2</span>PagedAttention: mechanism, page table, and cost</a></li>
+        <li><a href="#c3-3"><span class="tno">3.3</span>Continuous batching: iteration-level scheduling</a></li>
+        <li><a href="#c3-4"><span class="tno">3.4</span>The V1 unified scheduler: token budgets and preemption</a></li>
+        <li><a href="#c3-5"><span class="tno">3.5</span>Chunked prefill: breaking the boulder</a></li>
+        <li><a href="#c3-6"><span class="tno">3.6</span>Prefix caching: hash chains and eviction</a></li>
+      </ol>
+    </div>
+
+    <p class="lead">A naive serving system wastes in two places: <strong>memory eaten by fragmentation</strong> (a smaller batch fits) and <strong>the GPU idling while it waits</strong> (the batch never fills). vLLM's two pillars attack them separately: PagedAttention cures the memory, continuous batching cures the idling. Every mechanism here has an animation — play it first, read after, then open the deep-dive folds for implementation detail.</p>
+
+    <h2 id="c3-1"><span class="hnum">3.1</span>Quantifying the problem: where memory goes to waste</h2>
+    <p>The KV cache's curse is <strong>unknowable length</strong>: when a request arrives, nobody knows whether it will generate 10 tokens or 1000. Pre-vLLM systems (FasterTransformer, early Orca) reserved <strong>one contiguous slab per request at the maximum possible length</strong>, producing three kinds of waste:</p>
+    <ul>
+      <li><strong>Internal fragmentation</strong>: 2048 slots reserved, 300 used — 1748 locked and wasted. The biggest item.</li>
+      <li><strong>External fragmentation</strong>: finished requests leave holes of assorted sizes; plenty of total free space, but no contiguous run for a newcomer.</li>
+      <li><strong>No sharing</strong>: with parallel sampling (n&gt;1), beam search, or shared system prompts, identical content is stored multiple times.</li>
+    </ul>
+    <p>The <a class="ref" href="https://arxiv.org/abs/2309.06180">PagedAttention paper (SOSP 2023)</a> measured it: in those systems, only <strong>20%~40%</strong> of KV memory holds actual data. More than half the memory just squats. Given Chapter 1's conclusion — throughput scales roughly with batch size — lifting utilization from 30% to 95% is a straight 2~4× throughput win. That is the entire secret of vLLM's rise: <strong>not computing faster, but fitting more.</strong></p>
+    <p>Make the waste concrete. Say <code>max_model_len=2048</code> and real traffic averages 400 tokens (prompt+output). Contiguous pre-allocation locks 2048 slots per request: internal fragmentation = (2048−400)/2048 ≈ <strong>80%</strong> — before counting external fragmentation or the "reserved for tokens not yet generated" share. The paper splits pre-allocation waste into three measured buckets — <strong>reserved-but-unused</strong>, <strong>internal fragmentation</strong>, and <strong>external fragmentation</strong> — which together consume 60%~80% of KV memory on ShareGPT-like workloads. Paging's only waste is "the last block of each sequence isn't full": expected value half a block (8 token slots), i.e. 8/400 = <strong>2%</strong> for a 400-token request. 80% vs 2% — that's where the 2~4× comes from.</p>
+
+    <h2 id="c3-2"><span class="hnum">3.2</span>PagedAttention: mechanism, page table, and cost</h2>
+    <p>The fix is borrowed straight from operating systems: <strong>virtual-memory paging</strong>. Slice the KV cache into fixed-size <strong>blocks</strong> (16 tokens each by default); requests claim blocks on demand; blocks need <strong>no physical contiguity</strong>, with a <strong>block table</strong> (page table) mapping logical block → physical block; the attention kernel reads KV through the table.</p>
+
+    <div class="demo">
+      <div class="demo-head">
+        <span class="demo-title">Animation · Contiguous pre-allocation vs PagedAttention</span>
+        <div class="demo-controls">
+          <button class="btn primary" data-anim="paged">Play</button>
+        </div>
+      </div>
+      <p class="demo-sub">The same requests arrive and leave under two memory managers. On the left, note both wastes: hatched cells are <strong>reserved-but-unused</strong> (internal fragmentation), and the holes left by departures can't form a contiguous run (external fragmentation) — the last request will <strong>fail to allocate</strong>. On the right, block-by-block claiming packs nearly full.</p>
+      <div id="anim-paged"></div>
+      <div class="legend">
+        <span><i style="background:var(--gold)"></i>request A</span>
+        <span><i style="background:var(--teal)"></i>request B</span>
+        <span><i style="background:var(--purple)"></i>request C</span>
+        <span><i style="background:var(--green)"></i>request D</span>
+        <span><i style="background:repeating-linear-gradient(45deg,var(--line) 0 3px,transparent 3px 6px)"></i>reserved, unused (waste)</span>
+        <span><i style="background:var(--line)"></i>free</span>
+      </div>
+    </div>
+
+    <h3><span class="h3num">3.2.1</span>What the page table looks like</h3>
+    <div class="fig">
+      <svg viewBox="0 0 680 218" role="img" aria-label="Block table mapping logical to physical blocks">
+        <text x="10" y="20" class="svg-label">Request A's logical view</text>
+        <g font-family="var(--font-mono)">
+          <rect x="10" y="32" width="64" height="34" rx="5" fill="var(--gold)" opacity=".85"/>
+          <rect x="80" y="32" width="64" height="34" rx="5" fill="var(--gold)" opacity=".85"/>
+          <rect x="150" y="32" width="64" height="34" rx="5" fill="var(--gold)" opacity=".55"/>
+          <text x="42" y="53" text-anchor="middle" class="svg-small" fill="#1A1205">block 0</text>
+          <text x="112" y="53" text-anchor="middle" class="svg-small" fill="#1A1205">block 1</text>
+          <text x="182" y="53" text-anchor="middle" class="svg-small">block 2</text>
+        </g>
+        <text x="10" y="96" class="svg-small">tokens 0-15</text>
+        <text x="80" y="96" class="svg-small">tokens 16-31</text>
+        <text x="150" y="96" class="svg-small">filling…</text>
+
+        <text x="300" y="20" class="svg-label">Block table (page table)</text>
+        <g class="svg-small">
+          <rect x="300" y="32" width="120" height="26" class="svg-box" rx="4"/>
+          <rect x="300" y="58" width="120" height="26" class="svg-box" rx="4"/>
+          <rect x="300" y="84" width="120" height="26" class="svg-box" rx="4"/>
+          <text x="310" y="49" fill="var(--ink)">logical 0 → phys 7</text>
+          <text x="310" y="75" fill="var(--ink)">logical 1 → phys 1</text>
+          <text x="310" y="101" fill="var(--ink)">logical 2 → phys 4</text>
+        </g>
+
+        <text x="490" y="20" class="svg-label">GPU physical block pool</text>
+        <g>
+          <rect x="490" y="32" width="40" height="40" rx="5" fill="var(--line)"/>
+          <rect x="536" y="32" width="40" height="40" rx="5" fill="var(--gold)" opacity=".85"/>
+          <rect x="582" y="32" width="40" height="40" rx="5" fill="var(--teal)" opacity=".8"/>
+          <rect x="628" y="32" width="40" height="40" rx="5" fill="var(--line)"/>
+          <rect x="490" y="78" width="40" height="40" rx="5" fill="var(--gold)" opacity=".55"/>
+          <rect x="536" y="78" width="40" height="40" rx="5" fill="var(--teal)" opacity=".8"/>
+          <rect x="582" y="78" width="40" height="40" rx="5" fill="var(--line)"/>
+          <rect x="628" y="78" width="40" height="40" rx="5" fill="var(--gold)" opacity=".85"/>
+          <text x="510" y="56" text-anchor="middle" class="svg-small">0</text>
+          <text x="556" y="56" text-anchor="middle" class="svg-small" fill="#1A1205">1</text>
+          <text x="602" y="56" text-anchor="middle" class="svg-small" fill="#fff">2</text>
+          <text x="648" y="56" text-anchor="middle" class="svg-small">3</text>
+          <text x="510" y="102" text-anchor="middle" class="svg-small">4</text>
+          <text x="556" y="102" text-anchor="middle" class="svg-small" fill="#fff">5</text>
+          <text x="602" y="102" text-anchor="middle" class="svg-small">6</text>
+          <text x="648" y="102" text-anchor="middle" class="svg-small" fill="#1A1205">7</text>
+        </g>
+        <path class="svg-arrow" d="M224 49 C 258 49, 262 45, 292 45"/>
+        <path class="svg-arrow" d="M420 45 C 460 45, 620 20, 645 30" opacity=".7"/>
+        <path class="svg-arrow" d="M420 71 C 450 71, 520 50, 534 48" opacity=".7"/>
+        <path class="svg-arrow" d="M420 97 C 450 97, 476 96, 488 96" opacity=".7"/>
+        <text x="10" y="150" class="svg-small">· Logically contiguous, physically scattered across the pool (gold = request A's blocks)</text>
+        <text x="10" y="172" class="svg-small">· When block 2 fills, claim the next free block — waste is at most "the last block isn't full"</text>
+        <text x="10" y="194" class="svg-small">· The attention kernel reads K/V block by block through the table — hence the name "Paged" Attention</text>
+      </svg>
+    </div>
+
+    <h3><span class="h3num">3.2.2</span>Paging's free gifts: sharing and copy-on-write</h3>
+    <p>Once KV ownership shifts from "the request" to "whatever the page table points at", two advanced capabilities fall out for free:</p>
+    <ul>
+      <li><strong>Sharing</strong>: multiple requests' page tables can point at the same physical block, with <strong>reference counting</strong> managing lifetime — the foundation of §3.6's prefix caching.</li>
+      <li><strong>Copy-on-write</strong>: with parallel sampling <code>n=4</code>, four candidate sequences share all prompt blocks; when one candidate needs to write into a shared last block, the block is copied first (ref_cnt&gt;1 triggers CoW). Beam-search forks work the same way. In the paper, these two effects save an extra 30%~55% of memory in parallel-sampling workloads.</li>
+    </ul>
+
+    <details class="deep">
+      <summary>Deep dive: why is block size 16? Does paging cost performance?</summary>
+      <div class="deep-body">
+        <p><strong>The block-size trade-off</strong>: smaller blocks → less internal fragmentation (at most 15 wasted token slots), but longer page tables, more frequent address lookups in the kernel, and finer-grained prefix-cache hashing; larger blocks — the reverse. 16 is the sweet spot the paper swept across workloads, and vLLM has kept it (some attention backends support 32/64 via <code>--block-size</code>).</p>
+        <p><strong>The cost of paging</strong>: the attention kernel must support non-contiguous access — reading token t's K means a page-table lookup first. That costs a little coalescing efficiency; early vLLM hand-wrote fused kernels for it, and today FlashAttention, FlashInfer and the rest support paged KV natively — the cost has been engineered down to noise. <strong>A few percent of kernel overhead for 2~4× batch capacity</strong> — take that deal every time.</p>
+        <p><strong>One difference from OS paging</strong>: there are no page faults — the scheduler guarantees every needed block is allocated before the kernel runs (§3.4); a kernel never discovers a missing block mid-flight. V0 had GPU↔CPU swap (like paging to disk); V1 removed it in favor of uniform "preempt + recompute", because prefix caching made recomputation cheap.</p>
+      </div>
+    </details>
+    <details class="deep">
+      <summary>Deep dive: what does a physical block look like? How does the kernel read paged KV?</summary>
+      <div class="deep-body">
+        <p><strong>Physical layout</strong>: the block pool is two big tensors (K pool and V pool) allocated once at startup, <strong>per layer</strong>, shaped roughly <code>[num_blocks, block_size, num_kv_heads, head_dim]</code> — dimension 0 is the "page number"; within a page, tokens and heads are contiguous, preserving §1.3.2's coalescing. "Allocating a block to a request" just writes a page number into its block table — <strong>no data moves</strong>; "freeing" is also pure metadata. That's why paging operations are near-free.</p>
+        <p><strong>The kernel's view</strong>: the attention kernel receives an int32 tensor <code>block_tables[num_seqs, max_blocks_per_seq]</code>. Pseudocode for sequence s:</p>
+        <pre class="code"><code><span class="kw">for</span> blk_idx <span class="kw">in</span> range(seq_len[s] // BLOCK_SIZE + 1):
+    phys = block_tables[s][blk_idx]          <span class="cm"># page-table lookup: logical → physical</span>
+    K_tile = K_pool[phys]                    <span class="cm"># [16, kv_heads, head_dim], contiguous read</span>
+    scores[blk_idx*16 : ...] = Q[s] @ K_tile.T   <span class="cm"># dot with this page's 16 keys</span>
+<span class="cm"># then (online) softmax over scores, then read V page by page for the weighted sum</span></code></pre>
+        <p>Versus a non-paged kernel, the only extra work is one table lookup per 16 tokens (a register-level read) — that's the whole "paging tax", and why engineering absorbed it. Once a page of K/V is written, it <strong>never moves</strong> until the block is freed or evicted, so every request sharing the page reads the same physical address.</p>
+      </div>
+    </details>
+
+    <h2 id="c3-3"><span class="hnum">3.3</span>Continuous batching: iteration-level scheduling</h2>
+    <p>Having solved "fits more", we still need "board anytime". Traditional <strong>static batching</strong> schedules whole batches: requests enter together and must all wait for the slowest one to finish before anyone leaves; completed requests squat in their seats. LLM output lengths vary wildly — tens of tokens to thousands — so static batches leave the GPU shockingly underused.</p>
+    <p><strong>Continuous batching</strong> (from <a class="ref" href="https://www.usenix.org/conference/osdi22/presentation/yu">Orca, OSDI 2022</a>, which called it iteration-level scheduling) refines the granularity to a single decode step: <strong>after every step, re-form the class</strong> — finishers leave immediately, waiters board immediately, and the GPU always faces the fullest batch possible.</p>
+
+    <div class="demo">
+      <div class="demo-head">
+        <span class="demo-title">Animation · Static vs continuous batching</span>
+        <div class="demo-controls">
+          <button class="btn primary" data-anim="cb">Play</button>
+        </div>
+      </div>
+      <p class="demo-sub">4 slots; the x-axis is time (one decode step per column). Top, static batching: finished requests leave their slots idling (hatched) until the whole batch ends. Bottom, continuous batching: whoever finishes gets off, and the next queued request boards on the very next step.</p>
+      <div id="anim-cb"></div>
+      <div class="legend">
+        <span><i style="background:var(--gold)"></i>first batch</span>
+        <span><i style="background:var(--teal)"></i>later arrivals filling in</span>
+        <span><i style="background:repeating-linear-gradient(45deg,var(--line) 0 3px,transparent 3px 6px)"></i>slot idle</span>
+      </div>
+    </div>
+
+    <p>Quantify the win: output lengths follow a heavy-tailed distribution (the norm for LLM traffic — mean 300, P99 easily 2000+). A static batch finishes when its <strong>longest</strong> member does — the bigger the batch, the likelier it contains a tail sample, so average idle share <em>rises</em> with batch size: the counterintuitive "bigger batches waste more". Iteration-level scheduling deletes that correlation entirely; slot utilization <strong>decouples</strong> from the length distribution. There's a hidden bonus too: no more "wait to fill a batch" admission window (the classic batching timeout), so that queueing component of TTFT disappears. The two pillars now combine into one sentence: <strong>PagedAttention fits more requests into memory; continuous batching packs those requests into every GPU cycle.</strong></p>
+    <details class="deep">
+      <summary>Deep dive: what else did Orca propose? Where vLLM differs</summary>
+      <div class="deep-body">
+        <p>Orca's other half is <strong>selective batching</strong>: requests have unequal lengths — how do you batch them at all? Answer: for operators that are token-wise independent (Linear, LayerNorm), flatten all requests' tokens into one tall matrix and run them together; for operators that can't mix (attention — each request reads its own KV), split and handle per request. vLLM V1's ModelRunner is exactly this: the input tensor is a <strong>flattened token stream</strong> (no batch dimension; metadata records each request's boundaries), and attention goes to variable-length-aware kernels. You'll see the flattening with your own eyes in Chapter 5's <code>gpu_model_runner.py</code>. The other difference: Orca used request-level FCFS plus max-length memory reservation; vLLM allocates on demand with PagedAttention — the two papers together form the complete foundation of the modern inference engine.</p>
+      </div>
+    </details>
+
+    <h2 id="c3-4"><span class="hnum">3.4</span>The V1 unified scheduler: token budgets and preemption</h2>
+    <p>Naive continuous batching has one remaining thorn: a newly admitted request must prefill first, and a long prompt monopolizes the GPU for hundreds of milliseconds — every decoding request stutters in unison (an ITL spike). vLLM V1 pushes the cure (chunked prefill, §3.5) to its logical extreme, arriving at an elegant abstraction that you must internalize before reading the source:</p>
+    <div class="callout teal">
+      <p class="co-title">The V1 scheduler's worldview</p>
+      <p style="margin-bottom:8px"><strong>There is no prefill and no decode — only "how many tokens does each request compute this step".</strong> Every step, within the <code>max_num_batched_tokens</code> budget, the scheduler emits one allocation table:</p>
+      <p style="font-family:var(--font-mono); font-size:14px; margin-bottom:8px">{ R1: 320 (prompt chunk), R2: 1 (decode), R3: 1 (decode), R4: 128 (prompt tail — first token pops this very step) }</p>
+      <p>Prefill is just "a request that needs many tokens at once"; decode is "a request that needs one". They mix in the same batch. This unification shrank the scheduler from V0's thousands of lines of state machine to a few hundred lines of clear code.</p>
+    </div>
+    <p><strong>Order and policy</strong>: serve the running queue first (keep admitted requests flowing), then admit from the waiting queue with leftover budget; policy is FCFS by default, or priority (requests carry priorities; combined with preemption this implements tiered SLOs).</p>
+    <p><strong>Preemption</strong>: when the block pool runs dry, the scheduler kicks the lowest-priority running request back to waiting — <strong>freeing all its blocks</strong> — to be recovered later by recomputing its prefill (prefix-cache hits make that cheap). The <code>WARNING ... preempted</code> lines in your load tests come from here: occasional is fine; frequent means the KV cache is too small — add GPUs, lower max_model_len, or enable KV quantization. Victim selection: under FCFS, the <strong>latest arrival</strong> gets kicked (protecting those who waited); under priority, the <strong>lowest priority</strong> — so overload always sacrifices the least important request rather than jittering randomly.</p>
+    <p>A request's state machine is simple: <code>WAITING → RUNNING → (back to WAITING on preemption) → FINISHED</code>. But each scheduling step also advances a train of side-state: which node the structured-output automaton is on (deciding the next logits mask), whether speculative draft tokens count against the budget, whether the encoder budget for multimodal inputs suffices, whether a KV connector holds external cache — these are why the real <code>schedule()</code> is longer than §5.4's pseudocode, with the same skeleton.</p>
+    <details class="deep">
+      <summary>Deep dive: scheduling itself costs time — async scheduling and CPU/GPU overlap</summary>
+      <div class="deep-body">
+        <p>The scheduler runs on the CPU; one <code>schedule()</code> plus input preparation takes a few hundred microseconds. If "schedule → GPU runs → wait → schedule again" were strictly serial, the GPU would gap between steps. V1's answer is <strong>pipelining</strong>: while the GPU executes step N, the CPU is already scheduling and preparing inputs for step N+1 (async scheduling); output handling (detokenize, streaming) proceeds in parallel in the other process (§5.2's two-process split). In the limit, CPU and GPU fully overlap and inter-step gaps approach zero. In a profiler timeline (§6.1), a healthy deployment shows a <strong>seamless</strong> kernel sequence; periodic holes mean the CPU side is dragging (usual suspects: tokenizing huge prompts, Python GC, synchronous log writes).</p>
+      </div>
+    </details>
+
+    <h2 id="c3-5"><span class="hnum">3.5</span>Chunked prefill: breaking the boulder</h2>
+    <p>The idea comes from the <a class="ref" href="https://arxiv.org/abs/2403.02310">Sarathi-Serve paper</a>: slice a long prompt's prefill into fixed-size chunks, one per step, mixed into the same batch as everyone else's decode. Each step's compute is capped by the budget, so decoders' ITL stays smooth; and the decode requests hitch a ride on prefill's compute — prefill is compute-bound, decode memory-bound, and mixing them uses compute and bandwidth at once (the paper calls it piggybacking).</p>
+    <div class="fig">
+      <svg viewBox="0 0 680 150" role="img" aria-label="What one step's token budget contains">
+        <text x="10" y="18" class="svg-label">One step's token budget (max_num_batched_tokens = 2048)</text>
+        <rect x="10" y="34" width="420" height="38" rx="6" fill="var(--gold)" opacity=".85"/>
+        <rect x="434" y="34" width="120" height="38" rx="6" fill="var(--gold)" opacity=".8"/>
+        <rect x="558" y="34" width="18" height="38" rx="4" fill="var(--teal)"/>
+        <rect x="580" y="34" width="18" height="38" rx="4" fill="var(--teal)"/>
+        <rect x="602" y="34" width="18" height="38" rx="4" fill="var(--teal)"/>
+        <rect x="624" y="34" width="18" height="38" rx="4" fill="var(--teal)"/>
+        <rect x="646" y="34" width="18" height="38" rx="4" fill="var(--teal)"/>
+        <text x="20" y="58" class="svg-small" fill="#1A1205">R1 · chunk 3 of a long prompt (1400)</text>
+        <text x="440" y="58" class="svg-small" fill="#1A1205">R7 tail (500)</text>
+        <text x="664" y="94" text-anchor="end" class="svg-small">R2~R6 · decode, 1 token each</text>
+        <text x="10" y="124" class="svg-small">Budget caps each step → smooth ITL; prefill+decode mixed → compute and bandwidth both fed</text>
+      </svg>
+      <p class="fig-cap"><b>The budget is the knife.</b> Shrink <code>max_num_batched_tokens</code> → lighter steps, smoother ITL, but long prompts take more cuts and TTFT stretches; grow it → the reverse. The trade-off curve you measured in Chapter 2 lives right here. Chunked prefill is <strong>always on</strong> in V1; this flag is one of your most important latency-throughput dials.</p>
+    </div>
+    <p>A concrete example for scale: on an H100 with an 8B model, a decode step takes ~15ms; a single 8000-token prompt prefilled whole takes ~150ms. Unchunked: every decoding request's ITL jumps from 15ms to 150ms that step — a visible stutter. Chunked at 2048: the prompt takes 4 cuts, each step stretching only ~35ms — ITL peaks around 50ms while TTFT gains only a few extra steps of queueing. <strong>Chunking converts one 10× spike into four 1.3× ripples</strong> — which is why it became default behavior. Sarathi further notes the optimal chunk size sits right at the compute-saturation point: smaller wastes compute (fixed per-chunk overhead), larger reintroduces the spike.</p>
+    <p>Two implementation details worth knowing: ① only the <strong>final chunk</strong> of a prompt needs logits and sampling (earlier chunks exist purely to fill the KV cache — they even skip the LM head); ② a long-prompt request could hog the budget step after step and starve short waiters, so V1 caps any single request's per-step share via <code>long_prefill_token_threshold</code> for fairness.</p>
+
+    <h2 id="c3-6"><span class="hnum">3.6</span>Prefix caching: hash chains and eviction</h2>
+    <p>Production traffic shares prefixes massively: the same system prompt, multi-turn histories, RAG templates. Paging makes reuse natural — <strong>index every full block; new requests look up block by block, and hits simply point the page table at the existing block</strong>, with prefill starting from the first miss.</p>
+
+    <div class="demo">
+      <div class="demo-head">
+        <span class="demo-title">Animation · Three requests share a system prompt</span>
+        <div class="demo-controls">
+          <button class="btn primary" data-anim="prefix">Play</button>
+        </div>
+      </div>
+      <p class="demo-sub">Request 1 computes and caches the system prompt's 3 blocks; requests 2 and 3 arrive, hash-hit block by block (gold flash), point their page tables at the same physical blocks, and only compute their own question parts.</p>
+      <div id="anim-prefix"></div>
+    </div>
+
+    <h3><span class="h3num">3.6.1</span>The hash chain: exact hit semantics</h3>
+    <p>The key design: a block's hash doesn't just cover its own tokens — it's a <strong>cumulative prefix hash</strong>:</p>
+    <div class="formula">hash(block_i) = hash( <b>hash(block_i-1)</b>, the block's 16 token ids, extra keys )</div>
+    <p>The chained parent hash guarantees: two blocks hash equal ⟺ <strong>everything from the sequence start through this block is identical</strong> — so hits are strict prefix matches, and one differing first token kills the whole chain. The "extra keys" include multimodal content hashes, the LoRA adapter id, and the cache salt — ensuring "same tokens, different image" or "same prompt, different adapter" never falsely hit. The operational takeaway is blunt: <strong>put stable content at the start of the prompt, volatile content (timestamps, usernames, random ids) at the end</strong> — the single most important prompt-structure rule for deploying vLLM.</p>
+    <h3><span class="h3num">3.6.2</span>Eviction and the "zero-overhead" design</h3>
+    <p>When a request finishes, its blocks are <strong>not cleared</strong> — they keep their hashes and join the tail of the free queue; under pressure, blocks are taken from the head — which naturally forms <strong>LRU eviction</strong> (least-recently-used cached blocks get overwritten first). V1 engineered this to "zero overhead": even at 0% hit rate the extra cost is one hash per block, so it's <strong>on by default and there is no reason to disable it in production</strong>. Multi-turn chat TTFT improves by up to an order of magnitude; the metric to watch is §2.6's <code>prefix_cache_hit_rate</code>. Chapter 5 shows the concrete "free queue + hash index" structures in <code>block_pool.py</code>.</p>
+    <h3><span class="h3num">3.6.3</span>Edge cases: security, sliding windows, cross-instance</h3>
+    <ul>
+      <li><strong>Multi-tenant security</strong>: shared caches create a subtle side channel — an attacker can probe with a prompt and time TTFT to infer whether some prefix is cached (hits are visibly faster), leaking other tenants' prompt content. vLLM's countermeasure is the <code>cache_salt</code>: requests carry a salt into the block hash, and different tenants with different salts can never hit each other's blocks. The hash can also be switched to SHA-256 against collision attacks.</li>
+      <li><strong>Sliding windows and hybrid models</strong>: sliding-window attention (Mistral-style) only attends to the last W tokens — KV outside the window is theoretically discardable, but "prefix hit" semantics change too (arbitrary-length prefixes are no longer reusable). Gemma and Mamba-hybrid models need different KV shapes per layer. V1 organizes the KV cache into <strong>groups</strong> (one pool + management logic per attention type) — one of the few real complexity sources in <code>kv_cache_manager</code>; on a first read, skip it and just know why it exists.</li>
+      <li><strong>Cross-instance sharing</strong>: a single machine's prefix cache is local; with replicas you either route same-prefix requests to the same instance (prefix-aware routing, §6.4) or use an external KV pool like LMCache for cluster-level sharing (§6.3) — both build on this section's hash-chain design.</li>
+    </ul>
+
+    <div class="notes" data-notes="c3">
+      <p class="cl-title">Chapter 3 · My notes</p>
+      <textarea placeholder="Your takeaways, questions, experiment data… auto-saved in this browser; export everything as Markdown from the sidebar."></textarea>
+    </div>
+
+    <div class="checklist" data-stage="c3">
+      <p class="cl-title">Chapter 3 · Checklist</p>
+      <label class="check-item"><input type="checkbox"><span>Read the PagedAttention paper; can diagram the block table and the three kinds of waste</span></label>
+      <label class="check-item"><input type="checkbox"><span>Can explain reference counting and copy-on-write in parallel sampling</span></label>
+      <label class="check-item"><input type="checkbox"><span>Can explain what continuous batching and selective batching each solve</span></label>
+      <label class="check-item"><input type="checkbox"><span>Can restate the V1 "token budget" worldview and the preemption-recovery path</span></label>
+      <label class="check-item"><input type="checkbox"><span>Can explain how max_num_batched_tokens trades TTFT against ITL</span></label>
+      <label class="check-item"><input type="checkbox"><span>Can write the prefix-cache hash-chain formula and state hit conditions and LRU eviction</span></label>
+    </div>
+
+    <div class="pager">
+      <button data-goto="c2"><small>← 0x02</small>Ch. 2 · Hands On</button>
+      <button class="next" data-goto="c4"><small>0x04 →</small>Ch. 4 · Inference Acceleration</button>
+    </div>
+  </div>
+</section>

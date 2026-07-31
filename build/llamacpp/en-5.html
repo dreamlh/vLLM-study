@@ -1,0 +1,129 @@
+<!-- ================================================================
+     0x05 Chapter 5 · Beyond & Ecosystem
+================================================================ -->
+<section class="stage" id="c5">
+  <header class="stage-head">
+    <div class="wrap">
+      <p class="eyebrow">Chapter 5 · 0x05 · Beyond</p>
+      <h1>Beyond &amp; ecosystem: toy to production, and when to stop</h1>
+      <div class="stage-meta">
+        <span>Suggested time <b>ongoing</b></span>
+        <span>Outcome <b>judge "is llama.cpp enough" and open up Ollama once</b></span>
+      </div>
+    </div>
+  </header>
+
+  <div class="wrap">
+    <div class="toc">
+      <p class="toc-title">In this chapter</p>
+      <ol>
+        <li><a href="#c5-1"><span class="tno">5.1</span>The server's full arsenal</a></li>
+        <li><a href="#c5-2"><span class="tno">5.2</span>When NOT to use llama.cpp</a></li>
+        <li><a href="#c5-3"><span class="tno">5.3</span>Inside Ollama, the source, contributing</a></li>
+      </ol>
+    </div>
+
+    <p class="lead">llama-server has grown from a demo into a feature-complete local service: concurrency, routing, multimodality, embeddings, tool calling. This chapter inventories the arsenal, draws its honest limits, and opens Ollama to see shell and kernel.</p>
+
+    <h2 id="c5-1"><span class="hnum">5.1</span>The server's full arsenal</h2>
+    <div class="table-scroll">
+      <table>
+        <thead><tr><th>Capability</th><th>Notes</th><th>Server-world mirror</th></tr></thead>
+        <tbody>
+          <tr><td>Concurrency slots (<code>-np</code>)</td><td>multi-request continuous batching + prefix KV reuse</td><td>vLLM §3.3 in miniature</td></tr>
+          <tr><td>Multi-model router mode</td><td>one server mounting/switching several GGUFs per request</td><td>≈ a single-box model gateway</td></tr>
+          <tr><td>OpenAI + Anthropic routes</td><td>both chat protocols, function calling</td><td>zero-adaptation for existing clients</td></tr>
+          <tr><td>Embeddings &amp; rerank endpoints</td><td>embedding/rerank models under one roof</td><td>fully local RAG, nothing leaves the machine</td></tr>
+          <tr><td>Multimodal (mtmd)</td><td>vision GGUFs (LLaVA/Qwen-VL family)</td><td>≈ vLLM §2.3.4, edge edition</td></tr>
+          <tr><td>WebUI + MCP</td><td>the built-in chat UI is an MCP host — local models calling MCP tools</td><td>the shortest path to edge agents</td></tr>
+          <tr><td>Speculative / LoRA hot-load</td><td>draft-model speedups; GGUF LoRA mounted at runtime</td><td>same concepts, edge implementations</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p>A pattern worth savoring: this table is nearly a <strong>single-machine mirror of vLLM's feature surface</strong> — the two worlds converge on features while diverging on scale assumptions. After all four guides, you can name the mechanism and origin behind every row.</p>
+
+    <h2 id="c5-2"><span class="hnum">5.2</span>When NOT to use llama.cpp</h2>
+    <div class="callout red">
+      <p class="co-title">The honest limits</p>
+      <ul>
+        <li><strong>High-concurrency serving</strong>: dozens of concurrent users with SLOs — paged KV, unified scheduling, and preemption are the server engines' home game (<a class="xguide" href="vllm-en.html" data-guide="vllm" data-hash="#c3-1">vLLM ch. 3</a>); the slot model won't carry it;</li>
+        <li><strong>Multi-GPU large models</strong>: tensor split exists, but without real TP/EP communication optimization, efficiency gaps widen past tens of billions of parameters;</li>
+        <li><strong>Throughput economics</strong>: when datacenters price by token, batched server engines deliver an order of magnitude more per dollar.</li>
+      </ul>
+      <p style="margin-top:8px">The mantra: <strong>personal and edge — this; clusters and business — the other three.</strong> Not a ranking; a division of labor across the roofline's two ends (Chapter 1).</p>
+    </div>
+
+    <h2 id="c5-3"><span class="hnum">5.3</span>Inside Ollama, the source, contributing</h2>
+    <ul>
+      <li><strong>Ollama = llama.cpp + model management + resident service</strong>: the Go shell provides the registry (<code>ollama pull</code>), Modelfile (template/param packaging), process supervision and API; the engine inside is llama.cpp/ggml. With that clear: performance questions route to llama.cpp; model-management UX is Ollama's own added value.</li>
+      <li><strong>Source map</strong>: <code>ggml/</code> (tensor lib and backends), <code>src/llama.cpp</code> itself (model loading / graph building / KV management), <code>tools/</code> (cli/server/quantize/perplexity), <code>gguf-py/</code> (conversion scripts). C++ but straightforward — <strong>start at <code>tools/main</code></strong> (the llama-cli main loop), the community's agreed entrance: one file shows tokenize → graph execution → sampling end to end.</li>
+      <li><strong>Contribution culture</strong>: PR-driven with an all-platform CI matrix; new quant types, new backends, and new model architectures are the three hot zones. ggml.org funds full-time development while governance stays community-open — completing, with vLLM/SGLang's foundation/lab models and TRT-LLM's vendor model, a full sample of open-source governance shapes.</li>
+    </ul>
+
+    <div class="notes" data-notes="c5">
+      <p class="cl-title">Chapter 5 · My notes</p>
+      <textarea placeholder="Your takeaways, questions, experiment data… auto-saved in this browser; export everything as Markdown from the sidebar."></textarea>
+    </div>
+
+    <div class="checklist" data-stage="c5">
+      <p class="cl-title">Chapter 5 · Checklist</p>
+      <label class="check-item"><input type="checkbox"><span>Ran at least two of: concurrency, embeddings, grammar constraints on llama-server</span></label>
+      <label class="check-item"><input type="checkbox"><span>Can judge "is llama.cpp enough" for three scenario types, with reasons</span></label>
+      <label class="check-item"><input type="checkbox"><span>Can decompose Ollama's shell/kernel (registry / Modelfile / engine)</span></label>
+      <label class="check-item"><input type="checkbox"><span>Read tools/main's loop; drew the edge-edition request flow</span></label>
+      <label class="check-item"><input type="checkbox"><span>Can contrast the three open-source governance shapes</span></label>
+    </div>
+
+    <div class="pager">
+      <button data-goto="c4"><small>← 0x04</small>Ch. 4 · The Runtime</button>
+      <button class="next" data-goto="s-refs"><small>0x06 →</small>Appendix · References</button>
+    </div>
+  </div>
+</section>
+
+<!-- ================================================================
+     0x06 Appendix · References
+================================================================ -->
+<section class="stage" id="s-refs">
+  <header class="stage-head">
+    <div class="wrap">
+      <p class="eyebrow">Appendix · 0x06 · References</p>
+      <h1>References</h1>
+      <div class="stage-meta"><span>★ count = priority · by chapter</span></div>
+    </div>
+  </header>
+
+  <div class="wrap">
+    <h2 style="border-top:none; padding-top:0">Docs and source</h2>
+    <div class="table-scroll">
+      <table>
+        <thead><tr><th>Resource</th><th>Topic</th><th>Ch.</th><th>Priority</th></tr></thead>
+        <tbody>
+          <tr><td><a class="ref" href="https://github.com/ggml-org/llama.cpp">github.com/ggml-org/llama.cpp</a></td><td>source, docs/, discussions (a trove of technical threads)</td><td>all</td><td>★★★</td></tr>
+          <tr><td><a class="ref" href="https://github.com/ggml-org/ggml/blob/master/docs/gguf.md">The GGUF spec</a></td><td>the format's authoritative definition</td><td>3</td><td>★★★</td></tr>
+          <tr><td><a class="ref" href="https://github.com/ggml-org/llama.cpp/pull/1684">The k-quants PR (#1684)</a></td><td>the super-block design's original discussion — the legendary PR itself</td><td>3</td><td>★★☆</td></tr>
+          <tr><td><a class="ref" href="https://github.com/ggml-org/llama.cpp/tree/master/tools/server">llama-server docs</a></td><td>every endpoint and flag</td><td>5</td><td>★★☆</td></tr>
+          <tr><td><a class="ref" href="https://github.com/ggml-org/ggml">The ggml repo</a></td><td>the tensor library and backend abstraction</td><td>4</td><td>★☆☆</td></tr>
+          <tr><td><a class="ref" href="https://github.com/ollama/ollama">Ollama source</a></td><td>shell-and-kernel, read for yourself</td><td>5</td><td>★☆☆</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h2>Fundamentals shared with the other guides</h2>
+    <p>Inference physics, the quantization-algorithm family, continuous batching, speculative theory — see the <a class="xguide" href="vllm-en.html" data-guide="vllm">vLLM guide</a>. Suggested loop: after this guide, reread vLLM §1.4 (the roofline) — viewed from the edge, "batch is the only lever" carries a whole new weight.</p>
+
+    <h2>Glossary</h2>
+    <p>Terms with a <span class="term" data-tip="Like this — hover (or tap) to see the explanation.">dotted underline</span> show explanations on hover; below are this guide's added terms.</p>
+    <div id="glossary"></div>
+
+    <div class="callout">
+      <p class="co-title">Staying current</p>
+      <p>llama.cpp develops on a rolling mainline (build numbers, no release ceremony); the way to follow it is unique: <strong>watch PRs and discussions, not release notes</strong> — new quant types, backends, and performance overhauls appear as PR threads first. GGUF and the quant family are the most stable knowledge layer.</p>
+    </div>
+
+    <div class="pager">
+      <button data-goto="c5"><small>← 0x05</small>Ch. 5 · Beyond &amp; Ecosystem</button>
+      <button class="next" data-goto="s-home"><small>0x00 →</small>Back to Overview</button>
+    </div>
+  </div>
+</section>

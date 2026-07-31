@@ -1,0 +1,138 @@
+<!-- ================================================================
+     0x03 Chapter 3 · GGUF & the Quant Zoo
+================================================================ -->
+<section class="stage" id="c3">
+  <header class="stage-head">
+    <div class="wrap">
+      <p class="eyebrow">Chapter 3 · 0x03 · GGUF &amp; Quantization</p>
+      <h1>GGUF &amp; the quant zoo: fitting 13 GB into 4</h1>
+      <div class="stage-meta">
+        <span>Suggested time <b>1 week</b></span>
+        <span>Outcome <b>read any GGUF filename; quantize a model yourself</b></span>
+      </div>
+    </div>
+  </header>
+
+  <div class="wrap">
+    <div class="toc">
+      <p class="toc-title">In this chapter</p>
+      <ol>
+        <li><a href="#c3-1"><span class="tno">3.1</span>GGUF file anatomy</a></li>
+        <li><a href="#c3-2"><span class="tno">3.2</span>Block quantization: the packing animation</a></li>
+        <li><a href="#c3-3"><span class="tno">3.3</span>Zoo tour: reading the Q4_K_M nomenclature</a></li>
+        <li><a href="#c3-4"><span class="tno">3.4</span>imatrix and acceptance</a></li>
+      </ol>
+    </div>
+
+    <p class="lead">GPTQ/AWQ's quantization math lives in <a class="xguide" href="vllm-en.html" data-guide="vllm" data-hash="#c4-2">vLLM guide §4.2</a>; llama.cpp's quantization is a different school: <strong>calibration-free direct rounding + extreme bit-packing craft + a nomenclature of its own</strong>. Learn it, and the screenfuls of <code>Q4_K_M.gguf</code> on HuggingFace turn from gibberish into a menu.</p>
+
+    <h2 id="c3-1"><span class="hnum">3.1</span>GGUF file anatomy</h2>
+    <div class="fig">
+      <svg viewBox="0 0 680 240" role="img" aria-label="GGUF layout: header, metadata, tensor table, aligned data">
+        <rect x="10" y="60" width="80" height="60" rx="8" fill="var(--teal)" opacity=".8"/>
+        <text x="50" y="86" text-anchor="middle" class="svg-small" fill="#fff">magic</text>
+        <text x="50" y="102" text-anchor="middle" class="svg-small" fill="#fff">+ version</text>
+        <rect x="98" y="60" width="180" height="60" rx="8" fill="var(--gold)" opacity=".85"/>
+        <text x="188" y="80" text-anchor="middle" class="svg-small" fill="#1A1205">metadata KV table</text>
+        <text x="188" y="96" text-anchor="middle" class="svg-small" fill="#1A1205">arch · hparams · tokenizer</text>
+        <text x="188" y="112" text-anchor="middle" class="svg-small" fill="#1A1205">chat template…</text>
+        <rect x="286" y="60" width="130" height="60" rx="8" fill="var(--purple)" opacity=".8"/>
+        <text x="351" y="86" text-anchor="middle" class="svg-small" fill="#fff">tensor info table</text>
+        <text x="351" y="102" text-anchor="middle" class="svg-small" fill="#fff">name·shape·type·offset</text>
+        <rect x="424" y="60" width="246" height="60" rx="8" class="svg-box"/>
+        <text x="547" y="86" text-anchor="middle" class="svg-small">tensor data (page-aligned)</text>
+        <text x="547" y="102" text-anchor="middle" class="svg-small">quantized blocks, mmap-ready</text>
+        <text x="10" y="156" class="svg-small">· Self-describing: tokenizer and chat template live inside — one file = one runnable model, no sidecars</text>
+        <text x="10" y="178" class="svg-small">· Page-aligned data → mmap: loading = mapping, seconds; processes share one copy</text>
+        <text x="10" y="200" class="svg-small">· Per-tensor quant types — the carrier of mixed precision (§3.3's _M/_S)</text>
+        <text x="10" y="222" class="svg-small">· Contrast: server checkpoints serve training pipelines; GGUF serves distribution</text>
+      </svg>
+    </div>
+
+    <h2 id="c3-2"><span class="hnum">3.2</span>Block quantization: the packing animation</h2>
+    <p>llama.cpp's quantization needs no calibration dataset — it does "find scale, round, pack" independently per <strong>small block</strong> of weights. Animation first, explanation after:</p>
+
+    <div class="demo">
+      <div class="demo-head">
+        <span class="demo-title">Animation · Block-quantizing 8 weights (simplified Q4)</span>
+        <div class="demo-controls">
+          <button class="btn primary" data-anim="qpack">Play</button>
+        </div>
+      </div>
+      <p class="demo-sub">One block of FP16 weights (8 here; real Q4_0 uses 32): find the block's largest absolute value → derive the scale from it → divide each weight by the scale and round to a 4-bit integer → pack as "one scale + a string of 4-bit codes". Decoding is w ≈ code × scale, done in place.</p>
+      <div id="anim-qpack"></div>
+      <div class="legend">
+        <span><i style="background:var(--gold)"></i>block max (sets the scale)</span>
+        <span><i style="background:var(--teal)"></i>4-bit codes</span>
+      </div>
+    </div>
+
+    <p>The trade-off is plain: <strong>strengths</strong> — no calibration, any model quantizes instantly, decoding is one multiply (SIMD-friendly); <strong>weakness</strong> — one outlier in a block inflates the scale and sacrifices everyone else's precision. The zoo's whole evolutionary history revolves around that weakness.</p>
+
+    <h2 id="c3-3"><span class="hnum">3.3</span>Zoo tour: reading the Q4_K_M nomenclature</h2>
+    <div class="table-scroll">
+      <table>
+        <thead><tr><th>Generation</th><th>Representatives</th><th>Mechanism</th><th>Status</th></tr></thead>
+        <tbody>
+          <tr><td>Legacy</td><td>Q4_0 / Q4_1 / Q8_0</td><td>plain block quantization (32 weights/block, 1~2 scales)</td><td>Q8_0 remains the "near-lossless" standard; Q4_0/1 superseded by the K series</td></tr>
+          <tr><td>K-quants</td><td>Q4_K_M / Q5_K_M / Q3_K_S</td><td><strong>super-blocks</strong>: 256 weights containing 8 sub-blocks whose scales are themselves 6-bit quantized ("scales of scales") — markedly better precision at equal bits</td><td>today's mainstay; _S/_M/_L are mixed-precision tiers keeping critical layers (attention output, embeddings) higher-precision</td></tr>
+          <tr><td>i-quants</td><td>IQ4_XS / IQ2_XXS / IQ1_S</td><td><strong>codebook/lattice</strong> vector-quantization ideas, usually with imatrix — making the 2~3-bit range usable</td><td>extreme compression (big model, small memory); decodes slightly slower than K</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <div class="fig">
+      <svg viewBox="0 0 680 300" role="img" aria-label="Size vs perplexity loss across quant tiers for a 7B model">
+        <line x1="70" y1="250" x2="650" y2="250" class="svg-arrow"/>
+        <line x1="70" y1="250" x2="70" y2="30" class="svg-arrow"/>
+        <text x="360" y="286" text-anchor="middle" class="svg-small">7B model file size (GB) →</text>
+        <text x="34" y="140" class="svg-small" transform="rotate(-90 34 140)">perplexity loss ↑</text>
+        <circle cx="610" cy="238" r="8" fill="var(--line)"/>
+        <text x="610" y="222" text-anchor="middle" class="svg-small">F16 · 13.5G</text>
+        <circle cx="390" cy="234" r="8" fill="var(--teal)" opacity=".8"/>
+        <text x="390" y="218" text-anchor="middle" class="svg-small">Q8_0 · 7.2G</text>
+        <circle cx="295" cy="224" r="8" fill="var(--teal)"/>
+        <text x="295" y="208" text-anchor="middle" class="svg-small">Q5_K_M · 4.8G</text>
+        <circle cx="262" cy="204" r="10" fill="var(--gold)"/>
+        <text x="262" y="186" text-anchor="middle" class="svg-label" fill="var(--gold-ink)">Q4_K_M · 4.1G</text>
+        <circle cx="238" cy="210" r="8" fill="var(--purple)" opacity=".85"/>
+        <text x="238" y="238" text-anchor="middle" class="svg-small">IQ4_XS · 3.7G</text>
+        <circle cx="215" cy="150" r="8" fill="var(--teal)" opacity=".6"/>
+        <text x="215" y="134" text-anchor="middle" class="svg-small">Q3_K_M · 3.3G</text>
+        <circle cx="180" cy="70" r="8" fill="var(--red)" opacity=".8"/>
+        <text x="180" y="54" text-anchor="middle" class="svg-small">Q2_K · 2.7G</text>
+        <rect x="225" y="180" width="110" height="66" rx="10" fill="none" stroke="var(--gold)" stroke-dasharray="5 4"/>
+        <text x="280" y="266" text-anchor="middle" class="svg-small" fill="var(--gold-ink)">sweet spot</text>
+        <text x="80" y="46" class="svg-small">· A knee near 4-bit: below it, quality loss steepens — hence Q4_K_M as the default</text>
+      </svg>
+      <p class="fig-cap"><b>Selection mantra:</b> memory to spare → Q5_K_M or Q8_0; balanced default → <strong>Q4_K_M</strong>; only when it won't fit → Q3/IQ tiers; Q2-class only when "runs at all" is the bar (figures are typical magnitudes; they drift by model). You can now read filenames: <code>Qwen2.5-7B-Instruct-Q4_K_M.gguf</code> = that model, 4-bit K-quant, medium mixed-precision tier.</p>
+    </div>
+
+    <h2 id="c3-4"><span class="hnum">3.4</span>imatrix and acceptance</h2>
+    <p>The <strong>importance matrix (imatrix)</strong> is llama.cpp's nod to the calibration school: run representative text through the model, collect <strong>activation-weighted importance</strong> per weight, and protect the important ones during quantization — the same idea as AWQ's "protect the salient channels" (<a class="xguide" href="vllm-en.html" data-guide="vllm" data-hash="#c4-2">vLLM §4.2</a>), grafted onto block quantization. Gains are large at low bit-widths (Q3-and-below and all i-quants); the high-quality GGUFs on HuggingFace almost all say "with imatrix".</p>
+    <pre class="code"><code><span class="cm"># quantize by hand, in four moves (all local)</span>
+python convert_hf_to_gguf.py ./Qwen2.5-1.5B --outfile q.f16.gguf   <span class="cm"># HF → GGUF(F16)</span>
+llama-imatrix -m q.f16.gguf -f calib.txt -o q.imatrix              <span class="cm"># optional: build imatrix</span>
+llama-quantize --imatrix q.imatrix q.f16.gguf q.Q4_K_M.gguf Q4_K_M <span class="cm"># quantize</span>
+llama-perplexity -m q.Q4_K_M.gguf -f wiki.test.raw                 <span class="cm"># perplexity check</span></code></pre>
+    <p>The acceptance discipline matches the server world: perplexity is a smoke test — <strong>the real acceptance is comparing F16 vs quantized outputs on your actual tasks</strong>, especially format adherence and long-output stability at low bit-widths (<a class="xguide" href="vllm-en.html" data-guide="vllm" data-hash="#c4-2">§4.2.3</a>'s warning applies verbatim).</p>
+
+    <div class="notes" data-notes="c3">
+      <p class="cl-title">Chapter 3 · My notes</p>
+      <textarea placeholder="Your takeaways, questions, experiment data… auto-saved in this browser; export everything as Markdown from the sidebar."></textarea>
+    </div>
+
+    <div class="checklist" data-stage="c3">
+      <p class="cl-title">Chapter 3 · Checklist</p>
+      <label class="check-item"><input type="checkbox"><span>Can draw GGUF's four-section layout and explain why mmap is fast</span></label>
+      <label class="check-item"><input type="checkbox"><span>Can hand-derive one block's packing (scale, codes, compression ratio)</span></label>
+      <label class="check-item"><input type="checkbox"><span>Can explain what K-quant super-blocks and "scales of scales" solve</span></label>
+      <label class="check-item"><input type="checkbox"><span>Can read any GGUF filename and choose by memory budget</span></label>
+      <label class="check-item"><input type="checkbox"><span>Completed convert → imatrix → quantize → perplexity by hand</span></label>
+    </div>
+
+    <div class="pager">
+      <button data-goto="c2"><small>← 0x02</small>Ch. 2 · Hands-on &amp; Building</button>
+      <button class="next" data-goto="c4"><small>0x04 →</small>Ch. 4 · The Runtime</button>
+    </div>
+  </div>
+</section>

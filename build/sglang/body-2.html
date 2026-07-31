@@ -1,0 +1,163 @@
+<!-- ================================================================
+     0x02 第 2 章 · RadixAttention
+================================================================ -->
+<section class="stage" id="c2">
+  <header class="stage-head">
+    <div class="wrap">
+      <p class="eyebrow">Chapter 2 · 0x02 · RadixAttention</p>
+      <h1>RadixAttention：把前缀缓存长成一棵树</h1>
+      <div class="stage-meta">
+        <span>建议时长 <b>1 周</b></span>
+        <span>产出 <b>能对照 vLLM 哈希链讲清两种设计的取舍</b></span>
+      </div>
+    </div>
+  </header>
+
+  <div class="wrap">
+    <div class="toc">
+      <p class="toc-title">本章内容</p>
+      <ol>
+        <li><a href="#c2-1"><span class="tno">2.1</span>从链到树：为什么值得换数据结构</a></li>
+        <li><a href="#c2-2"><span class="tno">2.2</span>数据结构：节点、边与两张记账表</a></li>
+        <li><a href="#c2-3"><span class="tno">2.3</span>四个操作：匹配、插入、分裂、逐出</a></li>
+        <li><a href="#c2-4"><span class="tno">2.4</span>cache-aware 调度：让队列看见树</a></li>
+        <li><a href="#c2-5"><span class="tno">2.5</span>对照 vLLM：一张表看清全部取舍</a></li>
+      </ol>
+    </div>
+
+    <p class="lead">前缀复用的问题两家都要答：<strong>怎么快速知道「新请求的前缀有没有算过」，怎么安全共享，怎么在显存紧张时决定丢谁</strong>。vLLM 的答案是把结构压扁成哈希表（<a class="xguide" href="vllm.html" data-guide="vllm" data-hash="#c3-6">vLLM 指南 §3.6</a>）；SGLang 的答案是保留结构本身——一棵<strong>基数树（radix tree）</strong>。本章把这棵树拆到操作级。</p>
+
+    <h2 id="c2-1"><span class="hnum">2.1</span>从链到树：为什么值得换数据结构</h2>
+    <p>回顾哈希链的两个内建限制：① <strong>块粒度</strong>——命中以 16 token 的整块为单位，前缀在块中间断开的部分浪费掉；② <strong>只认线性前缀</strong>——缓存里存的是「链」，两条请求共享前 100 token、再各自分叉时，哈希表看得见共享段，但表达不了「分叉」这个结构，逐出时也只能按块 LRU、无法按「子树」推理。</p>
+    <p>而 SGLang 的目标负载（LLM 程序）恰恰长成树形：few-shot 模板下挂 N 个问题、多轮对话逐层加深、self-consistency 一次 fork 出 5 条采样、agent 在同一上下文上尝试多个工具分支。<strong>用树存树形的东西</strong>，三个好处立刻出现：</p>
+    <ul>
+      <li><strong>token 级粒度</strong>：radix cache 的匹配可以精确到任意 token 位置（树的边在任何点都能分裂），不受块边界约束——前缀有多长就复用多长。</li>
+      <li><strong>结构可见</strong>：调度器能问「这个请求与树的最长匹配是多深」，于是有了 cache-aware 调度（2.4）；逐出能以叶子为单位、天然保护被多方共享的内部节点。</li>
+      <li><strong>分叉零成本</strong>：fork 出的分支就是同一父节点下的兄弟叶子，共享段只存一份、连「写时复制」都常常不需要（父节点只读）。</li>
+    </ul>
+    <p>代价也要先说清：树是<strong>全局可变结构</strong>——匹配、插入、逐出都在改它，实现比「无锁哈希表查一下」复杂；每请求入场要走一次树（哈希链是 O(块数) 次字典查询，树是 O(前缀长度) 的逐字符/逐段比较，工程上都足够快但常数不同）。这笔账 2.5 节算总。</p>
+
+    <h2 id="c2-2"><span class="hnum">2.2</span>数据结构：节点、边与两张记账表</h2>
+    <div class="fig">
+      <svg viewBox="0 0 680 300" role="img" aria-label="radix tree 结构：边携带 token 段，节点指向 KV 缓存位置">
+        <rect x="280" y="16" width="120" height="34" rx="8" class="svg-box"/>
+        <text x="340" y="38" text-anchor="middle" class="svg-label">root</text>
+        <path class="svg-arrow" d="M310 52 L 170 84"/>
+        <path class="svg-arrow" d="M370 52 L 510 84"/>
+        <rect x="80" y="88" width="180" height="40" rx="8" fill="var(--gold)" opacity=".85"/>
+        <text x="170" y="106" text-anchor="middle" class="svg-small" fill="#1A1205">"你是一个天气助手…"</text>
+        <text x="170" y="121" text-anchor="middle" class="svg-small" fill="#1A1205">ref=3 · KV @ pool[0:48]</text>
+        <rect x="430" y="88" width="160" height="40" rx="8" fill="var(--teal)" opacity=".85"/>
+        <text x="510" y="106" text-anchor="middle" class="svg-small" fill="#fff">"翻译下面的句子…"</text>
+        <text x="510" y="121" text-anchor="middle" class="svg-small" fill="#fff">ref=1 · KV @ pool[48:80]</text>
+        <path class="svg-arrow" d="M120 132 L 96 164"/>
+        <path class="svg-arrow" d="M170 132 L 170 164"/>
+        <path class="svg-arrow" d="M226 132 L 250 164"/>
+        <rect x="40" y="168" width="110" height="36" rx="8" class="svg-box"/>
+        <text x="95" y="184" text-anchor="middle" class="svg-small">"北京明天"</text>
+        <text x="95" y="198" text-anchor="middle" class="svg-small">ref=1</text>
+        <rect x="160" y="168" width="90" height="36" rx="8" class="svg-box"/>
+        <text x="205" y="184" text-anchor="middle" class="svg-small">"上海今天"</text>
+        <text x="205" y="198" text-anchor="middle" class="svg-small">ref=0 · 可逐出</text>
+        <rect x="260" y="168" width="100" height="36" rx="8" class="svg-box"/>
+        <text x="310" y="184" text-anchor="middle" class="svg-small">"广州周末"</text>
+        <text x="310" y="198" text-anchor="middle" class="svg-small">ref=1</text>
+        <text x="20" y="240" class="svg-small">· 边携带一段 token 序列（不是单个 token）——这正是「基数树/压缩前缀树」与朴素 trie 的区别</text>
+        <text x="20" y="260" class="svg-small">· 节点记录：这段 token 的 KV 在池中的位置、引用计数 ref、最后访问时间（LRU 用）</text>
+        <text x="20" y="280" class="svg-small">· 三条天气请求共享金色父节点（KV 只存一份，ref=3）；ref=0 的叶子是逐出候选</text>
+      </svg>
+      <p class="fig-cap"><b>树只是索引，KV 本体在池里。</b>SGLang 的显存记账用两张表：<code>token_to_kv_pool</code> 存所有 token 的 KV（大池子），<code>req_to_token_pool</code> 记每个请求的 token 序列在池中的位置。radix tree 的节点持有的是<strong>池中位置的区间引用</strong>——命中即把这些位置接进新请求的映射表，与 vLLM「页表指向物理块」神似，只是粒度到了 token 级（早期实现 page_size=1；后续为适配 paged kernel 也支持更大页）。</p>
+    </div>
+
+    <h2 id="c2-3"><span class="hnum">2.3</span>四个操作：匹配、插入、分裂、逐出</h2>
+    <p>整个 RadixAttention 就靠四个操作运转。先玩动画再读文字：</p>
+
+    <div class="demo">
+      <div class="demo-head">
+        <span class="demo-title">动画 · 一棵 radix tree 的生长、命中、分裂与逐出</span>
+        <div class="demo-controls">
+          <button class="btn primary" data-anim="radix">播放</button>
+        </div>
+      </div>
+      <p class="demo-sub">四个请求先后到达。观察：请求 2、3 沿树走<strong>最长前缀匹配</strong>（金色闪烁 = 命中，KV 直接复用）；请求 4 与已有边只有一半相同，触发<strong>节点分裂</strong>；最后显存吃紧，引用归零且最久未用的叶子被 <strong>LRU 逐出</strong>。缩进树形 = 父子关系。</p>
+      <div id="anim-radix"></div>
+      <div class="legend">
+        <span><i style="background:var(--teal)"></i>新计算并入树</span>
+        <span><i style="background:var(--gold)"></i>前缀命中（复用 KV）</span>
+        <span><i style="background:var(--purple)"></i>节点分裂产生</span>
+        <span><i style="background:var(--line)"></i>被逐出</span>
+      </div>
+    </div>
+
+    <ul>
+      <li><strong>匹配（match_prefix）</strong>：新请求的 token 序列从 root 逐边比较，走到第一个不匹配处为止。命中路径上所有节点 <code>ref+1</code>、刷新访问时间；命中部分的 KV 位置直接接入请求的映射表，prefill 从失配点开始——与 vLLM 的「从第一个未命中块算起」同理，但边界可以停在任意 token。</li>
+      <li><strong>插入（insert）</strong>：请求完成（或 prefill 完成）后，把它新算出的 token 段作为新边/新节点挂到失配点下。</li>
+      <li><strong>分裂（split）</strong>：失配发生在<strong>某条边的中间</strong>时（比如已有边"ABCD"，新请求前缀是"ABX"），把边切成"AB"→"CD"两段，新分支"X"挂到"AB"下。这是基数树保持紧凑的关键操作，也是「token 级粒度」的来源。</li>
+      <li><strong>逐出（evict）</strong>：KV 池不够时，从 <code>ref=0</code> 的叶子里挑<strong>最久未访问</strong>的释放（其 KV 位置归还池子）；内部节点只要还有子孙或引用就绝不会被逐出——结构天然保护了「共享度高的前缀」。对比 vLLM 的空闲队列 LRU（块级、无结构信息），树版逐出的「保护共享」是免费得到的。</li>
+    </ul>
+    <details class="deep">
+      <summary>深入：ref 计数的生命周期与「正在跑的请求」如何锁住路径</summary>
+      <div class="deep-body">
+        <p>一个请求从入场到离场对树的影响：匹配时命中路径整条 <code>ref+1</code>（锁住，防止跑到一半被逐出）；运行期间它新生成的 token 暂时只在自己的 <code>req_to_token_pool</code> 行里；结束时把整段序列 insert 回树（供后人复用），然后路径 <code>ref-1</code>。于是任意时刻：<code>ref>0</code> 的节点 = 有活跃请求正倚着它；<code>ref=0</code> 的叶子 = 纯缓存，可逐出。想在源码里验证：<code>python/sglang/srt/mem_cache/radix_cache.py</code> 的 <code>match_prefix / insert / evict / inc_lock_ref / dec_lock_ref</code>，第 5 章给出阅读路线。另外注意逐出的单位是「节点持有的整段 token」——一次逐出可能释放几十个 token 的 KV，比逐块回收更整批。</p>
+      </div>
+    </details>
+
+    <h2 id="c2-4"><span class="hnum">2.4</span>cache-aware 调度：让队列看见树</h2>
+    <p>树带来的第二重红利：调度器排队时可以先问一句「<strong>谁与当前的树匹配最深？</strong>」。SGLang 的默认调度策略 <code>lpm</code>（longest prefix match）按匹配长度<strong>降序</strong>处理等待队列——让相同前缀的请求扎堆执行，前缀 KV 在树里还热着就被反复命中；如果按到达顺序（FCFS）交错执行不同前缀的请求，缓存可能在两组前缀间来回逐出、反复重算。</p>
+
+    <div class="demo">
+      <div class="demo-head">
+        <span class="demo-title">动画 · FCFS vs cache-aware（LPM）：同一批请求，两种排队</span>
+        <div class="demo-controls">
+          <button class="btn primary" data-anim="csched">播放</button>
+        </div>
+      </div>
+      <p class="demo-sub">4 个请求交错到达：A1、B1 前缀不同，A2 与 A1 同前缀、B2 与 B1 同前缀。假设显存只装得下一种前缀的缓存。上半场按 FCFS 处理——缓存来回失效，命中 0；下半场按 LPM 重排（A 组连续、B 组连续）——后到的同伴各命中一次。</p>
+      <div id="anim-csched"></div>
+      <div class="legend">
+        <span><i style="background:var(--gold)"></i>前缀 P1（请求 A 组）</span>
+        <span><i style="background:var(--teal)"></i>前缀 P2（请求 B 组）</span>
+        <span><i style="background:var(--green)"></i>缓存命中</span>
+        <span><i style="background:var(--red)"></i>缓存失效重算</span>
+      </div>
+    </div>
+
+    <p>论文消融里 cache-aware 调度把命中率从「碰运气」拉到接近最优；生产上它还与 <strong>DP 路由</strong>组合——sglang-router 在多副本间做同样的事：按「哪个副本的树与这条请求匹配最深」分发（6.2 节）。公平性由老化机制兜底：等太久的请求优先级逐步提升，避免冷前缀请求被饿死。<strong>vs vLLM</strong>：vLLM 的调度按 FCFS/优先级，不感知缓存内容，跨副本靠外部网关做前缀亲和（<a class="xguide" href="vllm.html" data-guide="vllm" data-hash="#c6-4">vLLM 指南 §6.4</a>）——SGLang 把这层智能内置进了引擎与官方 router。</p>
+
+    <h2 id="c2-5"><span class="hnum">2.5</span>对照 vLLM：一张表看清全部取舍</h2>
+    <div class="table-scroll">
+      <table>
+        <thead><tr><th>维度</th><th>SGLang · radix tree</th><th>vLLM · 哈希链</th></tr></thead>
+        <tbody>
+          <tr><td>命中粒度</td><td>任意 token 位置（边可分裂）</td><td>16-token 整块</td></tr>
+          <tr><td>查找方式</td><td>从 root 走树，O(前缀长)</td><td>逐块哈希查表，O(块数)</td></tr>
+          <tr><td>结构表达</td><td>树原生表达分叉/共享，可按子树推理</td><td>扁平表，无结构信息</td></tr>
+          <tr><td>逐出策略</td><td>叶子 LRU，内部共享节点天然受保护</td><td>空闲队列 LRU（块级）</td></tr>
+          <tr><td>调度联动</td><td>LPM cache-aware 排队 + cache-aware DP 路由</td><td>调度不感知缓存；亲和靠外部路由</td></tr>
+          <tr><td>实现复杂度</td><td>全局可变树，锁/引用管理更重</td><td>字典 + 双向链表，极简，「零开销」承诺</td></tr>
+          <tr><td>多租户隔离</td><td>树按命名空间/盐值分隔（思路同 cache_salt）</td><td>cache_salt 入哈希（<a class="xguide" href="vllm.html" data-guide="vllm" data-hash="#c3-6">§3.6.3</a>）</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p>收束成一句话：<strong>树用实现复杂度换「更细的粒度 + 结构可见」，表用粒度换极简与零开销。</strong>负载前缀越重、结构越树形，树的那侧越值；负载扁平时两者差距缩小到噪声。这也是为什么两个项目谁都没「抄走」对方的方案——它们各自最优的负载假设不同。</p>
+
+    <div class="notes" data-notes="c2">
+      <p class="cl-title">第 2 章 · 我的笔记</p>
+      <textarea placeholder="记下你的理解、疑问、实验数据……内容自动保存在本机浏览器，可在左侧「导出笔记」一键导出为 Markdown。"></textarea>
+    </div>
+
+    <div class="checklist" data-stage="c2">
+      <p class="cl-title">第 2 章 · 完成清单</p>
+      <label class="check-item"><input type="checkbox"><span>能画出 radix tree 的结构：边带 token 段、节点记 KV 位置/ref/访问时间</span></label>
+      <label class="check-item"><input type="checkbox"><span>能演示四个操作，尤其是「边中间失配触发分裂」的例子</span></label>
+      <label class="check-item"><input type="checkbox"><span>能解释 ref 计数如何锁住活跃路径、逐出为何只碰 ref=0 的叶子</span></label>
+      <label class="check-item"><input type="checkbox"><span>能讲清 LPM 调度为什么能提升命中率、公平性靠什么兜底</span></label>
+      <label class="check-item"><input type="checkbox"><span>能不看表复述「树 vs 哈希链」至少 5 个维度的取舍</span></label>
+    </div>
+
+    <div class="pager">
+      <button data-goto="c1"><small>← 0x01</small>第 1 章 · 定位与上手</button>
+      <button class="next" data-goto="c3"><small>0x03 →</small>第 3 章 · 调度与执行</button>
+    </div>
+  </div>
+</section>

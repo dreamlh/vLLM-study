@@ -1,0 +1,87 @@
+<!-- ================================================================
+     0x04 第 4 章 · 运行机制
+================================================================ -->
+<section class="stage" id="c4">
+  <header class="stage-head">
+    <div class="wrap">
+      <p class="eyebrow">Chapter 4 · 0x04 · Runtime</p>
+      <h1>运行机制：一张计算图跑遍所有硬件</h1>
+      <div class="stage-meta">
+        <span>建议时长 <b>1 周</b></span>
+        <span>产出 <b>能解释 -ngl 的原理并调好本机配置</b></span>
+      </div>
+    </div>
+  </header>
+
+  <div class="wrap">
+    <div class="toc">
+      <p class="toc-title">本章内容</p>
+      <ol>
+        <li><a href="#c4-1"><span class="tno">4.1</span>ggml 计算图与后端抽象</a></li>
+        <li><a href="#c4-2"><span class="tno">4.2</span>CPU 的尊严：SIMD 与线程</a></li>
+        <li><a href="#c4-3"><span class="tno">4.3</span>层级 offload：-ngl 动画</a></li>
+        <li><a href="#c4-4"><span class="tno">4.4</span>KV cache、slot 并发与服务端概念的回响</a></li>
+      </ol>
+    </div>
+
+    <p class="lead">llama.cpp 的执行核心是 ggml 的<strong>静态计算图</strong>：每次前向构一张图，交给后端执行。没有 Python、没有动态分发——这个「笨」设计恰恰是它跑遍所有硬件的原因。</p>
+
+    <h2 id="c4-1"><span class="hnum">4.1</span>ggml 计算图与后端抽象</h2>
+    <ul>
+      <li><strong>图构建</strong>：<code>llama_decode()</code> 每步把整个前向（embedding → N 层 → logits）构成一张 ggml 图——节点是算子、边是张量，全部静态、无控制流。</li>
+      <li><strong>后端调度</strong>：ggml 的 backend 抽象把图切分给设备——Metal/CUDA/Vulkan 各自实现算子集，CPU 永远兜底；一张图可以跨后端分段执行（这正是 -ngl 混合执行的机制基础）。</li>
+      <li><strong>与服务端引擎的对照</strong>：vLLM 靠 torch.compile 生成 kernel、CUDA Graph 消 launch 开销（<a class="xguide" href="vllm.html" data-guide="vllm" data-hash="#c4-4">§4.4</a>）；ggml 的算子是<strong>手写的</strong>、图是<strong>每步重建的</strong>——在 batch=1 的端侧，图构建的微秒级开销无关痛痒，手写算子的确定性反而是跨平台的保障。规模不同，最优解不同。</li>
+    </ul>
+
+    <h2 id="c4-2"><span class="hnum">4.2</span>CPU 的尊严：SIMD 与线程</h2>
+    <p>llama.cpp 的 CPU 路径不是摆设：矩阵乘配合量化解码全部用 <strong>SIMD 指令</strong>手工向量化（x86 的 AVX2/AVX-512、ARM 的 NEON/SVE），4-bit 码字的解包与乘加融合在一个内循环里——这正是 3.2 节「解码只是一次乘法」的兑现现场。线程侧按行分块并行，<code>-t</code> 取物理核数最佳；内存带宽通常先于算力饱和（端侧 roofline 的常态），所以<strong>加线程的收益很快见顶</strong>——你在第 2 章实验里已经见过这条曲线。</p>
+
+    <h2 id="c4-3"><span class="hnum">4.3</span>层级 offload：-ngl 动画</h2>
+    <p>端侧最常见的现实：模型比显存大、比内存小。llama.cpp 的答案是<strong>按层切分</strong>——前 N 层放 GPU、其余留 CPU，每个 token 的前向在边界处交接一次激活：</p>
+
+    <div class="demo">
+      <div class="demo-head">
+        <span class="demo-title">动画 · -ngl 从 0 到全量：层的迁移与速度变化</span>
+        <div class="demo-controls">
+          <button class="btn primary" data-anim="offload">播放</button>
+        </div>
+      </div>
+      <p class="demo-sub">示意 12 层的 7B Q4 模型（真实为 28~32 层）。逐步提高 -ngl：层块从 CPU 区迁往 GPU 区，右侧显存条上涨、tok/s 跃升。注意最后一步（全量 + KV cache 上 GPU）的跳变最大——消除了每 token 的边界搬运。</p>
+      <div id="anim-offload"></div>
+      <div class="legend">
+        <span><i style="background:var(--line)"></i>CPU 内存中的层</span>
+        <span><i style="background:var(--gold)"></i>GPU 显存中的层</span>
+        <span><i style="background:var(--teal)"></i>KV cache</span>
+      </div>
+    </div>
+
+    <p>调优要领：① 显存装得下就 <code>-ngl 99</code> 全放，混合执行永远是妥协；② 装不下时，offload 的每一层都是纯赚（那层的权重访存走了 GPU 带宽）；③ Mac 统一内存没有「搬运」问题，Metal 后端默认全 GPU——这正是 Apple Silicon 成为端侧宠儿的架构原因（对照 <a class="xguide" href="vllm.html" data-guide="vllm" data-hash="#c1-3">vLLM §1.3</a> 的分立显存模型）。</p>
+
+    <h2 id="c4-4"><span class="hnum">4.4</span>KV cache、slot 并发与服务端概念的回响</h2>
+    <ul>
+      <li><strong>KV cache</strong>：统一大缓冲 + 按 cell 记账（无分页——单机少并发用不上页表复杂度）；<strong>context shift</strong> 在上下文写满时丢弃最旧 token 的 KV 并平移，长对话不重算——服务端引擎反而少有这招（它们直接抢占重算）。</li>
+      <li><strong>server 的 slot 并发</strong>：<code>-np N</code> 开 N 个并发槽位，上下文切片分配；请求间做 continuous batching（<a class="xguide" href="vllm.html" data-guide="vllm" data-hash="#c3-3">vLLM §3.3</a> 的端侧微缩版）与公共前缀 KV 复用——概念全是老朋友，规模小了两个数量级。</li>
+        <li><strong>投机解码</strong>：支持 draft 模型（如 0.5B 给 7B 起草）——端侧 batch=1 恰是投机的最佳工况（<a class="xguide" href="vllm.html" data-guide="vllm" data-hash="#c4-1">§4.1</a> 的结论：低并发收益最大）；</li>
+      <li><strong>GBNF 语法约束</strong>：结构化输出的<strong>鼻祖实现</strong>——用 BNF 语法逐 token mask 非法选项，思想直通 vLLM 的 xgrammar 与 SGLang 的压缩 FSM（<a class="xguide" href="vllm.html" data-guide="vllm" data-hash="#c2-3">§2.3.2</a>）；写一个 JSON 语法文件试试，你会对「语法约束解码」有最直观的理解。</li>
+    </ul>
+
+    <div class="notes" data-notes="c4">
+      <p class="cl-title">第 4 章 · 我的笔记</p>
+      <textarea placeholder="记下你的理解、疑问、实验数据……内容自动保存在本机浏览器，可在左侧「导出笔记」一键导出为 Markdown。"></textarea>
+    </div>
+
+    <div class="checklist" data-stage="c4">
+      <p class="cl-title">第 4 章 · 完成清单</p>
+      <label class="check-item"><input type="checkbox"><span>能画出 ggml 图执行与后端切分的流程</span></label>
+      <label class="check-item"><input type="checkbox"><span>能解释 SIMD 解码融合与线程收益封顶的原因</span></label>
+      <label class="check-item"><input type="checkbox"><span>能讲清 -ngl 混合执行的机制与三条调优要领</span></label>
+      <label class="check-item"><input type="checkbox"><span>能说出 context shift 与服务端抢占重算的取舍差异</span></label>
+      <label class="check-item"><input type="checkbox"><span>用 GBNF 写过一个语法约束并跑通</span></label>
+    </div>
+
+    <div class="pager">
+      <button data-goto="c3"><small>← 0x03</small>第 3 章 · GGUF 与量化动物园</button>
+      <button class="next" data-goto="c5"><small>0x05 →</small>第 5 章 · 进阶与生态</button>
+    </div>
+  </div>
+</section>

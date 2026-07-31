@@ -1,0 +1,23 @@
+var TERMS = [
+    { g: "gg", t: "ggml", d: "Georgi Gerganov's zero-dependency C tensor library — the shared foundation of llama.cpp and whisper.cpp, with SIMD/Metal/CUDA/Vulkan backends and the full quant-type set built in." },
+    { g: "gg", t: "GGUF", d: "GGML Universal Format — a self-describing single-file model format: metadata (incl. tokenizer and chat template) + tensor table + page-aligned data, built for mmap and distribution." },
+    { g: "gg", t: "mmap", d: "Memory mapping — the file maps straight into the process address space; loading = mapping (seconds), and processes share one physical copy. GGUF's page-aligned data section exists for it." },
+    { g: "gg", t: "ggerganov", d: "Georgi Gerganov — author of ggml/llama.cpp/whisper.cpp, the Bulgarian engineer who single-handedly ignited the local-AI movement; now runs ggml.org." },
+    { g: "q", t: "K-quant", d: "The second-generation quantization (mid-2023): 256-weight super-blocks with 8 sub-blocks whose scales are themselves 6-bit quantized ('scales of scales') — markedly better precision per bit; _S/_M/_L are mixed-precision tiers." },
+    { g: "q", t: "i-quants", d: "The third-generation extreme-compression quants (IQ prefix): codebook/lattice vector-quantization ideas, usually with imatrix, making 2~3 bits usable; slightly slower decode than K." },
+    { g: "q", t: "imatrix", d: "The importance matrix — activation-weighted per-weight importance collected from representative text; quantization protects the important weights. Same idea as AWQ, grafted onto block quantization." },
+    { g: "q", t: "perplexity", d: "The model's average surprise on text; llama-perplexity is the standard smoke test for quantization quality — but real acceptance needs your actual task samples." },
+    { g: "sys", t: "SIMD", d: "Single Instruction Multiple Data — CPU vector instructions processing many values per instruction; llama.cpp's CPU path fuses quant decoding with multiply-add through it." },
+    { g: "sys", t: "AVX", d: "x86's SIMD instruction family (AVX2/AVX-512) — the vector muscle on Intel/AMD CPUs, auto-detected at build." },
+    { g: "sys", t: "NEON", d: "ARM's SIMD instruction set — the vector muscle on Apple Silicon and phone chips." },
+    { g: "sys", t: "Metal", d: "Apple's GPU programming framework — llama.cpp's default backend on Mac; unified memory means CPU and GPU share weights with no transfer boundary." },
+    { g: "sys", t: "Vulkan", d: "The cross-vendor low-level graphics/compute API — llama.cpp's coverage for AMD/Intel/mobile GPUs, a key piece of the 'any machine' promise." },
+    { g: "sys", t: "context shift", d: "When the context window fills, drop the oldest tokens' KV and slide the rest — long chats without full recomputation; server engines usually preempt-and-recompute instead." },
+    { g: "sys", t: "slot", d: "llama-server's unit of concurrency — each slot holds a slice of the context budget; slots share continuous batching and common-prefix KV reuse." },
+    { g: "sys", t: "GBNF", d: "GGML BNF — llama.cpp's grammar-constrained decoding format: define legal output in BNF, mask illegal tokens per step; the original structured-output implementation." },
+    { g: "eco", t: "Ollama", d: "The most popular llama.cpp wrapper: a Go shell providing the model registry (ollama pull), Modelfile packaging, and a resident service; the inference kernel is llama.cpp/ggml." },
+    { g: "eco", t: "Modelfile", d: "Ollama's model-packaging descriptor — base GGUF, chat template, default params; Dockerfile is to images what this is to models." },
+    { g: "eco", t: "LM Studio", d: "The desktop local-model GUI (closed-source, free) — same llama.cpp engine, focused on graphical model management and chat." },
+    { g: "eco", t: "llamafile", d: "Mozilla's single-file distribution — llama.cpp plus a GGUF baked into one cross-platform executable; double-click to run." },
+    { g: "eco", t: "MCP", d: "Model Context Protocol — Anthropic's model-to-tool connection protocol; llama-server's WebUI is now an MCP host, letting local models call external tools." }
+  ];

@@ -1,0 +1,92 @@
+<!-- ================================================================
+     0x02 第 2 章 · 上手与构建
+================================================================ -->
+<section class="stage" id="c2">
+  <header class="stage-head">
+    <div class="wrap">
+      <p class="eyebrow">Chapter 2 · 0x02 · Hands On</p>
+      <h1>上手与构建：五分钟跑起来，就在这台 Mac 上</h1>
+      <div class="stage-meta">
+        <span>建议时长 <b>2~3 天</b></span>
+        <span>产出 <b>本机跑通 cli 与 server，摸清关键参数</b></span>
+      </div>
+    </div>
+  </header>
+
+  <div class="wrap">
+    <div class="toc">
+      <p class="toc-title">本章内容</p>
+      <ol>
+        <li><a href="#c2-1"><span class="tno">2.1</span>获取与构建：三条路</a></li>
+        <li><a href="#c2-2"><span class="tno">2.2</span>llama-cli 与 llama-server</a></li>
+        <li><a href="#c2-3"><span class="tno">2.3</span>关键参数与 Ollama 捷径</a></li>
+      </ol>
+    </div>
+
+    <p class="lead">这一章全程可以在你的 Mac 上实操——Apple Silicon 的统一内存 + Metal 后端正是 llama.cpp 的主场之一。目标：跑通两个入口、下载一个 GGUF、读懂加载日志。</p>
+
+    <h2 id="c2-1"><span class="hnum">2.1</span>获取与构建：三条路</h2>
+    <pre class="code"><code><span class="cm"># 路线 A：包管理器（最快）</span>
+brew install llama.cpp
+
+<span class="cm"># 路线 B：源码构建（推荐，理解构建矩阵）—— Mac 上 Metal 后端默认开启</span>
+git clone https://github.com/ggml-org/llama.cpp &amp;&amp; cd llama.cpp
+cmake -B build &amp;&amp; cmake --build build --config Release -j
+
+<span class="cm"># 其他平台的后端开关：-DGGML_CUDA=ON（N 卡）/ -DGGML_VULKAN=ON（通用 GPU）</span>
+<span class="cm"># 什么都不开 = 纯 CPU（SIMD 自动检测 AVX/NEON）</span></code></pre>
+    <p>构建矩阵即第 4 章的后端矩阵：<strong>Metal</strong>（Apple）、<strong>CUDA</strong>（NVIDIA）、<strong>Vulkan</strong>（跨厂商 GPU）、<strong>CPU</strong>（兜底，永远可用）。同一份代码、同一个 GGUF，四个后端随构建切换——「任何机器」承诺的工程形态。</p>
+
+    <h2 id="c2-2"><span class="hnum">2.2</span>llama-cli 与 llama-server</h2>
+    <pre class="code"><code><span class="cm"># 从 HuggingFace 直接拉 GGUF 并进入交互对话（-hf 自动下载缓存）</span>
+llama-cli -hf ggml-org/Qwen2.5-7B-Instruct-Q4_K_M-GGUF
+
+<span class="cm"># OpenAI 兼容 server + 自带 WebUI（浏览器开 http://localhost:8080）</span>
+llama-server -hf ggml-org/Qwen2.5-7B-Instruct-Q4_K_M-GGUF \
+  -c <span class="st">8192</span> -ngl <span class="st">99</span> --port <span class="st">8080</span></code></pre>
+    <p>加载日志是第一堂课，逐行能看到：GGUF 元数据（架构/词表/量化类型逐层列出）、mmap 加载、各后端的显存/内存分配、KV cache 尺寸。与 vLLM 启动日志对照读（<a class="xguide" href="vllm.html" data-guide="vllm" data-hash="#c2-2">§2.2</a>），你会发现<strong>同一套账、不同的规模观</strong>：这边算的是「几 GB 内存装不装得下」，那边算的是「几万 token 的 KV 池」。llama-server 的 WebUI 近年已长成完整产品（多会话、多模态、甚至 MCP 工具调用），学习期直接用它做实验台。</p>
+
+    <h2 id="c2-3"><span class="hnum">2.3</span>关键参数与 Ollama 捷径</h2>
+    <div class="table-scroll">
+      <table>
+        <thead><tr><th>参数</th><th>作用</th><th>要点</th></tr></thead>
+        <tbody>
+          <tr><td><code>-ngl N</code></td><td>把前 N 层 offload 到 GPU</td><td><strong>端侧第一调优旋钮</strong>（第 4 章动画）；99 = 尽量全放</td></tr>
+          <tr><td><code>-c N</code></td><td>上下文长度（KV cache 大小随之）</td><td>≈ vLLM 的 max-model-len；内存紧张时先降它</td></tr>
+          <tr><td><code>-t N</code></td><td>CPU 线程数</td><td>物理核数为宜；超线程常帮倒忙</td></tr>
+          <tr><td><code>-fa</code></td><td>开启 FlashAttention 实现</td><td>长上下文提速明显</td></tr>
+          <tr><td><code>-np N</code></td><td>server 并发 slot 数</td><td>端侧的「max-num-seqs」（4.4 节）</td></tr>
+          <tr><td><code>--temp / --top-p …</code></td><td>采样参数</td><td>语义同 <a class="xguide" href="vllm.html" data-guide="vllm" data-hash="#c2-2">vLLM §2.2.1</a></td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p><strong>Ollama 捷径</strong>：<code>ollama run qwen2.5:7b</code> 一行搞定下载与运行——它内部就是 llama.cpp + 模型仓库 + 进程管理（5.3 节拆开看）。学习建议：<strong>日常用 Ollama 图省事，学习用 llama.cpp 见机制</strong>——前者是后者的封装，两者的知识完全互通。</p>
+    <div class="callout teal">
+      <p class="co-title">动手实验（本机即可）</p>
+      <ul>
+        <li>同一模型分别以 <code>-ngl 0</code> 与 <code>-ngl 99</code> 跑，记录 tok/s——为第 4 章的 offload 动画攒实感；</li>
+        <li>用 <code>llama-bench</code>（官方基准工具）扫 <code>-t 4/8/12</code>，找到你这台机器的线程甜点；</li>
+        <li>对照加载日志算一笔账：模型文件大小 ≈ 权重内存占用（mmap 的功劳），KV cache 按 -c 线性增长。</li>
+      </ul>
+    </div>
+
+    <div class="notes" data-notes="c2">
+      <p class="cl-title">第 2 章 · 我的笔记</p>
+      <textarea placeholder="记下你的理解、疑问、实验数据……内容自动保存在本机浏览器，可在左侧「导出笔记」一键导出为 Markdown。"></textarea>
+    </div>
+
+    <div class="checklist" data-stage="c2">
+      <p class="cl-title">第 2 章 · 完成清单</p>
+      <label class="check-item"><input type="checkbox"><span>源码构建成功，能说出四个后端与构建开关的对应</span></label>
+      <label class="check-item"><input type="checkbox"><span>llama-cli 与 llama-server（含 WebUI）各跑通一次</span></label>
+      <label class="check-item"><input type="checkbox"><span>能逐行解释加载日志的每一部分</span></label>
+      <label class="check-item"><input type="checkbox"><span>完成 -ngl 与线程数两组本机实验并记录数据</span></label>
+      <label class="check-item"><input type="checkbox"><span>能说清 Ollama 与 llama.cpp 的关系</span></label>
+    </div>
+
+    <div class="pager">
+      <button data-goto="c1"><small>← 0x01</small>第 1 章 · 端侧哲学与生态</button>
+      <button class="next" data-goto="c3"><small>0x03 →</small>第 3 章 · GGUF 与量化动物园</button>
+    </div>
+  </div>
+</section>

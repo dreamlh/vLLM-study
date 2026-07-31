@@ -1,0 +1,97 @@
+<!-- ================================================================
+     0x01 第 1 章 · 编译哲学与生态
+================================================================ -->
+<section class="stage" id="c1">
+  <header class="stage-head">
+    <div class="wrap">
+      <p class="eyebrow">Chapter 1 · 0x01 · Philosophy</p>
+      <h1>编译哲学与生态：把优化做在运行之前</h1>
+      <div class="stage-meta">
+        <span>建议时长 <b>2~3 天</b></span>
+        <span>产出 <b>能画出生态栈全图并说清「何时值得编译」</b></span>
+      </div>
+    </div>
+  </header>
+
+  <div class="wrap">
+    <div class="toc">
+      <p class="toc-title">本章内容</p>
+      <ol>
+        <li><a href="#c1-1"><span class="tno">1.1</span>光谱：解释执行 ↔ 编译优化</a></li>
+        <li><a href="#c1-2"><span class="tno">1.2</span>生态栈全图：从 CUDA 到 NIM</a></li>
+        <li><a href="#c1-3"><span class="tno">1.3</span>2025 转身：PyTorch 后端为什么成了默认</a></li>
+      </ol>
+    </div>
+
+    <p class="lead">vLLM 与 SGLang 的一切优化都发生在<strong>运行时</strong>：请求来了再调度、形状变了再适配。TensorRT-LLM 的血统告诉它另一种可能：<strong>如果模型、精度、GPU 型号、batch 范围都提前知道，为什么不把每一个 kernel 都提前选到最优？</strong>本章讲清这个哲学的收益、代价，以及它在 2025 年的自我修正。</p>
+
+    <h2 id="c1-1"><span class="hnum">1.1</span>光谱：解释执行 ↔ 编译优化</h2>
+    <p>把推理引擎放在一条光谱上：左端是「灵活通用」——PyTorch eager 逐算子解释执行；右端是「极致特化」——为一个具体 (模型 × 精度 × GPU × 形状范围) 组合生成不可移植的执行计划。vLLM/SGLang 靠 torch.compile 与 CUDA Graph 向右挪了几步（<a class="xguide" href="vllm.html" data-guide="vllm" data-hash="#c4-4">vLLM §4.4</a>）；TensorRT-LLM 出生就在右端：</p>
+    <ul>
+      <li><strong>图级优化</strong>：整图可见才敢做的激进变换——跨算子融合、常量折叠、内存布局全局规划（层间张量的 NCHW/NHWC 选择、复用缓冲区）。</li>
+      <li><strong>kernel 逐形状实测选优（tactic tuning）</strong>：同一个 GEMM，cuBLAS、CUTLASS 不同 tile 配置、专用 kernel 谁快？<strong>在目标 GPU 上真跑一遍计时</strong>，赢家写进执行计划（第 3 章动画）。</li>
+      <li><strong>硬件特性首发</strong>：FP8 Transformer Engine、Blackwell 的 FP4 tensor core、TMA——新硬件的软件栈先在 TensorRT 系落地，开源引擎随后跟进。</li>
+    </ul>
+    <p>代价同样清晰：<strong>编译要时间</strong>（分钟到小时），产物<strong>绑定硬件与配置</strong>（换 GPU 型号要重编），<strong>灵活性受限</strong>（新模型结构、动态特性适配慢）。这笔账什么时候划算？<strong>部署规模大、模型稳定、追求每一个百分点</strong>——几千张卡跑同一个模型时，3% 的吞吐差异就是几十张卡的钱；反之，模型月月换、流量形状飘忽的场景，运行时引擎的敏捷更值钱。</p>
+
+    <h2 id="c1-2"><span class="hnum">1.2</span>生态栈全图：从 CUDA 到 NIM</h2>
+    <div class="fig">
+      <svg viewBox="0 0 680 330" role="img" aria-label="NVIDIA 推理生态栈：CUDA 到 NIM 的层次">
+        <rect x="40" y="270" width="600" height="40" rx="8" fill="var(--line)" opacity=".6"/>
+        <text x="340" y="295" text-anchor="middle" class="svg-label">CUDA · cuBLAS / CUTLASS / cuDNN（算子底座）</text>
+        <rect x="40" y="218" width="600" height="40" rx="8" class="svg-box"/>
+        <text x="340" y="243" text-anchor="middle" class="svg-label">TensorRT（通用深度学习编译器：图优化 + tactic 调优）</text>
+        <rect x="40" y="166" width="600" height="40" rx="8" fill="var(--gold)" opacity=".85"/>
+        <text x="340" y="191" text-anchor="middle" class="svg-label" fill="#1A1205">TensorRT-LLM（LLM 特化：in-flight batching · 分页 KV · 量化 · 并行）</text>
+        <rect x="40" y="102" width="188" height="52" rx="8" class="svg-box"/>
+        <text x="134" y="124" text-anchor="middle" class="svg-label" font-size="12.5">trtllm-serve</text>
+        <text x="134" y="142" text-anchor="middle" class="svg-small">OpenAI 兼容 · 单机为主</text>
+        <rect x="246" y="102" width="188" height="52" rx="8" class="svg-box"/>
+        <text x="340" y="124" text-anchor="middle" class="svg-label" font-size="12.5">Triton Inference Server</text>
+        <text x="340" y="142" text-anchor="middle" class="svg-small">多框架模型服务网关</text>
+        <rect x="452" y="102" width="188" height="52" rx="8" class="svg-box"/>
+        <text x="546" y="124" text-anchor="middle" class="svg-label" font-size="12.5">Dynamo</text>
+        <text x="546" y="142" text-anchor="middle" class="svg-small">分布式编排 · PD 分离</text>
+        <rect x="40" y="40" width="600" height="40" rx="8" fill="var(--teal)" opacity=".8"/>
+        <text x="340" y="65" text-anchor="middle" class="svg-label" fill="#fff">NIM（把上面全套打包成容器的商业产品）</text>
+        <path class="svg-arrow" d="M340 96 L 340 88"/>
+        <path class="svg-arrow" d="M340 162 L 340 158"/>
+        <path class="svg-arrow" d="M340 214 L 340 210"/>
+        <path class="svg-arrow" d="M340 266 L 340 262"/>
+        <text x="40" y="326" class="svg-small">· 本指南 = 金色那层；三个部署形态见第 5 章。Triton Server 与 OpenAI 的 Triton 语言重名但无关</text>
+      </svg>
+      <p class="fig-cap"><b>血统：</b>TensorRT-LLM 的前身是 FasterTransformer（NVIDIA 2019 年起的手写 kernel 库，vLLM 论文里的「被吊打对象」正是它的显存管理）。2023 年 10 月开源的 TRT-LLM 把 FasterTransformer 的 kernel 功力嫁接到 TensorRT 编译栈上，再补上 in-flight batching 与分页 KV——追平运行时派的调度能力，保住编译派的 kernel 优势。</p>
+    </div>
+
+    <h2 id="c1-3"><span class="hnum">1.3</span>2025 转身：PyTorch 后端为什么成了默认</h2>
+    <p>纯编译路线有个越来越疼的软肋：<strong>模型迭代速度</strong>。每个新架构（MLA、MoE 变体、多模态）都要先在 TRT-LLM 的图定义 API 里重写一遍、跑通编译——落后开源社区几周是常态。2025 年 NVIDIA 给出的答案是<strong>重构而非坚守</strong>：新增 PyTorch 后端（v0.17 起），并在 1.0 版将其<strong>提升为默认</strong>：</p>
+    <ul>
+      <li><strong>模型用 PyTorch module 直接定义</strong>——新模型适配速度向 vLLM 看齐，checkpoint 直接加载；</li>
+      <li><strong>性能靠「组装」而非「整图编译」</strong>：TRT-LLM 多年积累的手写 kernel（attention、GEMM、量化、通信）以 custom op 形式挂进 PyTorch 图，配合 CUDA Graph 与可选的 torch.compile——放弃整图 tactic 调优，保留 kernel 库的精华；</li>
+      <li><strong>运行时不变</strong>：in-flight batching、分页 KV、调度器等 C++ 运行时两条流程共用；传统 TRT engine 流程仍在（第 2 章对照），适合「模型极稳定、榨最后一滴」的场景。</li>
+    </ul>
+    <div class="callout">
+      <p class="co-title">这场转身值得记住的行业信号</p>
+      <p>三大引擎在 2025 年完成了奇妙的<strong>互相靠拢</strong>：vLLM/SGLang 引入编译与图捕获（向右挪），TRT-LLM 引入 PyTorch 定义（向左挪）——大家都停在「<strong>运行时调度 + 编译期 kernel</strong>」的中间点附近。差异从「架构路线」缩小为「kernel 库质量、生态开放度、硬件特性节奏」。理解了这一点，三个引擎的对比就不再是站队，而是采购决策。</p>
+    </div>
+
+    <div class="notes" data-notes="c1">
+      <p class="cl-title">第 1 章 · 我的笔记</p>
+      <textarea placeholder="记下你的理解、疑问、实验数据……内容自动保存在本机浏览器，可在左侧「导出笔记」一键导出为 Markdown。"></textarea>
+    </div>
+
+    <div class="checklist" data-stage="c1">
+      <p class="cl-title">第 1 章 · 完成清单</p>
+      <label class="check-item"><input type="checkbox"><span>能讲清编译派的三项收益与三项代价，并给出「何时划算」的判据</span></label>
+      <label class="check-item"><input type="checkbox"><span>能画出从 CUDA 到 NIM 的生态栈，并区分两个「Triton」</span></label>
+      <label class="check-item"><input type="checkbox"><span>能说出 FasterTransformer → TRT-LLM 的血统与各自贡献</span></label>
+      <label class="check-item"><input type="checkbox"><span>能解释 PyTorch 后端「组装式性能」与整图编译的区别</span></label>
+      <label class="check-item"><input type="checkbox"><span>能复述三大引擎 2025 年「互相靠拢」的行业判断</span></label>
+    </div>
+
+    <div class="pager">
+      <button data-goto="s-home"><small>← 0x00</small>导览 · 全书地图</button>
+      <button class="next" data-goto="c2"><small>0x02 →</small>第 2 章 · 上手与两条流程</button>
+    </div>
+  </div>
+</section>

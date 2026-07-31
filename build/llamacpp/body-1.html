@@ -1,0 +1,99 @@
+<!-- ================================================================
+     0x01 第 1 章 · 端侧哲学与生态
+================================================================ -->
+<section class="stage" id="c1">
+  <header class="stage-head">
+    <div class="wrap">
+      <p class="eyebrow">Chapter 1 · 0x01 · Philosophy</p>
+      <h1>端侧哲学与生态：一个人和一门 C 语言的胜利</h1>
+      <div class="stage-meta">
+        <span>建议时长 <b>2 天</b></span>
+        <span>产出 <b>能画出 GGUF 生态图并说清端侧的适用边界</b></span>
+      </div>
+    </div>
+  </header>
+
+  <div class="wrap">
+    <div class="toc">
+      <p class="toc-title">本章内容</p>
+      <ol>
+        <li><a href="#c1-1"><span class="tno">1.1</span>零依赖哲学：为什么是 C/C++</a></li>
+        <li><a href="#c1-2"><span class="tno">1.2</span>生态全景：都是 llama.cpp 的壳</a></li>
+        <li><a href="#c1-3"><span class="tno">1.3</span>端侧 vs 服务端：边界在哪</a></li>
+      </ol>
+    </div>
+
+    <p class="lead">2023 年 3 月，Georgi Gerganov 用一个周末把 Meta 泄出的 LLaMA 权重跑在了 MacBook 上——没有 Python、没有 CUDA、没有任何依赖，一个 C++ 文件起步。三年后，这个「周末项目」成了地球上部署最广的推理引擎：每一台跑 Ollama、LM Studio 的电脑里都住着它。</p>
+
+    <h2 id="c1-1"><span class="hnum">1.1</span>零依赖哲学：为什么是 C/C++</h2>
+    <p>llama.cpp 的一切怪癖都源自一条纲领：<strong>在任何机器上、不装任何东西、跑起来</strong>。由此推出全部技术决策：</p>
+    <ul>
+      <li><strong>纯 C/C++ 实现</strong>：没有 Python 运行时、没有框架依赖——编译产物是一个几 MB 的二进制，从树莓派到 H100 通吃。底座是同作者的 <strong>ggml</strong> 张量库（也驱动着 whisper.cpp）。</li>
+      <li><strong>量化是一等公民</strong>：端侧显存/内存金贵，4-bit 起步是常态而非选项——于是量化格式的工程深度独步业界（第 3 章）。</li>
+      <li><strong>CPU 是正经后端</strong>：其他引擎把 CPU 当摆设，llama.cpp 的 CPU 路径用 SIMD 手工优化到极限——没有 GPU 也能有可用的速度，这是「任何机器」承诺的底气。</li>
+      <li><strong>mmap 加载</strong>：GGUF 文件按内存布局设计，<strong>内存映射直接用</strong>，秒级启动、多进程共享一份权重——与服务端引擎「分钟级加载」形成鲜明对照。</li>
+    </ul>
+    <details class="deep">
+      <summary>深入：一段值得知道的历史——从 llama.cpp 到本地 AI 运动</summary>
+      <div class="deep-body">
+        <p>时间线：2022 年 9 月 ggerganov 写 whisper.cpp（端侧跑 Whisper）验证了 ggml 路线；2023 年 3 月 LLaMA 权重流出后一个周末产出 llama.cpp；随后社区爆炸——GGML 格式（GGUF 前身）、K-quants（2023 年 6 月的传奇 PR）、Metal/CUDA 后端接连落地；2023 年 8 月 GGUF 格式定稿（自描述、可扩展、mmap 友好），成为本地模型的事实标准；Ollama（2023）与 LM Studio 把它包装成消费级产品。这段历史的启示：<strong>「跑在自己机器上」的需求被所有大厂低估了</strong>——隐私、离线、零成本、可折腾，四个动机撑起了一个与云端平行的生态。ggerganov 后来成立 ggml.org 公司维持全职开发，但项目治理仍是社区式的。</p>
+      </div>
+    </details>
+
+    <h2 id="c1-2"><span class="hnum">1.2</span>生态全景：都是 llama.cpp 的壳</h2>
+    <div class="fig">
+      <svg viewBox="0 0 680 300" role="img" aria-label="GGUF 生态：从 ggml 到 Ollama/LM Studio 的层次">
+        <rect x="40" y="240" width="600" height="42" rx="8" fill="var(--line)" opacity=".6"/>
+        <text x="340" y="266" text-anchor="middle" class="svg-label">ggml（零依赖张量库：SIMD/Metal/CUDA/Vulkan 后端 + 量化类型）</text>
+        <rect x="40" y="180" width="380" height="44" rx="8" fill="var(--gold)" opacity=".85"/>
+        <text x="230" y="207" text-anchor="middle" class="svg-label" fill="#1A1205">llama.cpp（LLM 推理 + GGUF 格式）</text>
+        <rect x="440" y="180" width="200" height="44" rx="8" class="svg-box"/>
+        <text x="540" y="207" text-anchor="middle" class="svg-label" font-size="12.5">whisper.cpp 等兄弟项目</text>
+        <rect x="40" y="118" width="180" height="44" rx="8" class="svg-box"/>
+        <text x="130" y="138" text-anchor="middle" class="svg-label" font-size="12.5">llama-cli / llama-server</text>
+        <text x="130" y="154" text-anchor="middle" class="svg-small">官方工具（含 WebUI）</text>
+        <rect x="240" y="118" width="180" height="44" rx="8" class="svg-box"/>
+        <text x="330" y="138" text-anchor="middle" class="svg-label" font-size="12.5">llama-quantize 等</text>
+        <text x="330" y="154" text-anchor="middle" class="svg-small">量化/转换工具链</text>
+        <rect x="440" y="118" width="200" height="44" rx="8" class="svg-box"/>
+        <text x="540" y="138" text-anchor="middle" class="svg-label" font-size="12.5">语言绑定</text>
+        <text x="540" y="154" text-anchor="middle" class="svg-small">llama-cpp-python 等</text>
+        <rect x="40" y="46" width="600" height="52" rx="8" fill="var(--teal)" opacity=".8"/>
+        <text x="340" y="68" text-anchor="middle" class="svg-label" fill="#fff">应用层：Ollama · LM Studio · llamafile · Jan …</text>
+        <text x="340" y="87" text-anchor="middle" class="svg-small" fill="#fff">全部以 llama.cpp/ggml 为引擎——本地 AI 的「内核」</text>
+        <path class="svg-arrow" d="M340 236 L 340 228"/>
+        <path class="svg-arrow" d="M340 176 L 340 166"/>
+        <path class="svg-arrow" d="M340 114 L 340 102"/>
+        <text x="40" y="296" class="svg-small">· 学 llama.cpp = 学整个本地 AI 生态的内核；Ollama 的每个功能都能在这里找到本体（5.3 节）</text>
+      </svg>
+    </div>
+
+    <h2 id="c1-3"><span class="hnum">1.3</span>端侧 vs 服务端：边界在哪</h2>
+    <div class="compare-grid">
+      <div class="mini-card"><div class="mc-k">端侧赢 ✓</div><b>隐私与合规</b><p>数据不出设备——医疗、法务、个人笔记场景的硬需求，云端方案无法替代。</p></div>
+      <div class="mini-card"><div class="mc-k">端侧赢 ✓</div><b>零边际成本 + 离线</b><p>没有 API 账单与网络依赖；飞机上、内网里照常工作。</p></div>
+      <div class="mini-card"><div class="mc-k">服务端赢 ✓</div><b>吞吐与并发</b><p>batch=1~4 是端侧常态——第 1 章 vLLM 指南的「300 倍 batching 利润」在这里几乎不存在。</p></div>
+      <div class="mini-card"><div class="mc-k">服务端赢 ✓</div><b>模型上限</b><p>端侧受内存约束（Mac 统一内存是例外优势），百亿级量化模型是舒适区，数千亿级仍属云端。</p></div>
+    </div>
+    <p>技术含义值得展开：端侧 batch≈1 意味着推理<strong>永远处于 memory-bound 区</strong>（<a class="xguide" href="vllm.html" data-guide="vllm" data-hash="#c1-4">vLLM §1.4</a> roofline 的最左端）——所以 llama.cpp 的优化重心不在调度与 batching，而在<strong>把每字节权重变小（量化）、把每次访存变快（SIMD/后端）</strong>。理解了这一点，两个世界的技术分野就完全清晰了：同一张 roofline，两端各有各的活法。</p>
+
+    <div class="notes" data-notes="c1">
+      <p class="cl-title">第 1 章 · 我的笔记</p>
+      <textarea placeholder="记下你的理解、疑问、实验数据……内容自动保存在本机浏览器，可在左侧「导出笔记」一键导出为 Markdown。"></textarea>
+    </div>
+
+    <div class="checklist" data-stage="c1">
+      <p class="cl-title">第 1 章 · 完成清单</p>
+      <label class="check-item"><input type="checkbox"><span>能说出零依赖哲学推出的四条技术决策</span></label>
+      <label class="check-item"><input type="checkbox"><span>能画出 ggml → llama.cpp → 应用层的生态图</span></label>
+      <label class="check-item"><input type="checkbox"><span>能讲出 GGUF/K-quants/Ollama 出现的时间线与因果</span></label>
+      <label class="check-item"><input type="checkbox"><span>能用 roofline 语言解释端侧与服务端优化重心的分野</span></label>
+      <label class="check-item"><input type="checkbox"><span>能对四类场景给出「端侧还是云端」的判断</span></label>
+    </div>
+
+    <div class="pager">
+      <button data-goto="s-home"><small>← 0x00</small>导览 · 全书地图</button>
+      <button class="next" data-goto="c2"><small>0x02 →</small>第 2 章 · 上手与构建</button>
+    </div>
+  </div>
+</section>

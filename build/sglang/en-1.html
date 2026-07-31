@@ -1,0 +1,115 @@
+<!-- ================================================================
+     0x01 Chapter 1 · Positioning & Hands-on
+================================================================ -->
+<section class="stage" id="c1">
+  <header class="stage-head">
+    <div class="wrap">
+      <p class="eyebrow">Chapter 1 · 0x01 · Positioning</p>
+      <h1>Positioning &amp; hands-on: the other throughput king</h1>
+      <div class="stage-meta">
+        <span>Suggested time <b>3~5 days</b></span>
+        <span>Outcome <b>run the server and articulate "when to choose SGLang"</b></span>
+      </div>
+    </div>
+  </header>
+
+  <div class="wrap">
+    <div class="toc">
+      <p class="toc-title">In this chapter</p>
+      <ol>
+        <li><a href="#c1-1"><span class="tno">1.1</span>Lineage and bets: LMSYS's three cards</a></li>
+        <li><a href="#c1-2"><span class="tno">1.2</span>When to choose SGLang — and when not to</a></li>
+        <li><a href="#c1-3"><span class="tno">1.3</span>Hands-on: launch_server and the two APIs</a></li>
+        <li><a href="#c1-4"><span class="tno">1.4</span>Key flags and benchmarking</a></li>
+      </ol>
+    </div>
+
+    <p class="lead">SGLang and vLLM play the same game: server-side high-throughput inference, paged KV, continuous batching, benchmarks trading blows. What's worth learning is not "which is faster" (the answer rotates monthly) but <strong>the three places SGLang placed different bets</strong> — they define its distinctive value.</p>
+
+    <h2 id="c1-1"><span class="hnum">1.1</span>Lineage and bets: LMSYS's three cards</h2>
+    <p>SGLang comes from <strong>LMSYS</strong> (the Berkeley-rooted open-source org behind Chatbot Arena and Vicuna); the paper is <a class="ref" href="https://arxiv.org/abs/2312.07104">SGLang: Efficient Execution of Structured Language Model Programs</a> (NeurIPS 2024). The SG stands for <strong>Structured Generation</strong>: its founding question wasn't "how do we serve one request faster" but "how do we efficiently execute <strong>LLM programs</strong> — multi-turn, branching, constrained call graphs?" From that question grew three cards:</p>
+    <ul>
+      <li><strong>RadixAttention</strong> (Chapter 2): LLM programs drip with shared prefixes (few-shot templates, chat histories, forked exploration), so organize the KV cache as a <strong>radix tree</strong> — reuse at any depth, at token granularity — and let the scheduler queue "with the tree in view".</li>
+      <li><strong>Compressed FSMs and jump-forward</strong> (Chapter 3): in structured output, long runs of characters are dictated by the grammar — why generate them token by token? Compile the regex into a compressed state machine and <strong>skip</strong> the determined spans wholesale.</li>
+      <li><strong>The frontend DSL</strong> (Chapter 4): <code>gen / select / fork</code> primitives let callers hand the runtime a program — and only a runtime that sees the whole call tree can apply the first two cards globally.</li>
+    </ul>
+    <p>The other half of its reputation is engineering: the <strong>overlap scheduler</strong> (CPU scheduling fully hidden behind GPU execution — "zero-overhead", default since v0.4), deep <strong>FlashInfer</strong> integration, and being first to land the "DP attention + wide EP" recipe for DeepSeek-class models in the open. xAI runs Grok on it; the official number is <strong>400,000+ GPUs running SGLang in production</strong>. The academic project has grown into vLLM's industrial-grade peer.</p>
+    <details class="deep">
+      <summary>Deep dive: so which one is faster? How to read the benchmarks</summary>
+      <div class="deep-body">
+        <p>The honest answer: <strong>it rotates monthly and splits by workload</strong>. The projects learn from each other (SGLang absorbed paging and chunked prefill; vLLM's V1 rewrite and async scheduling clearly answer SGLang's scheduler), and public benchmarks tend to pick favorable workloads. When reading third-party comparisons, check three things: ① workload shape (prefix-heavy traffic naturally favors SGLang; flat single-shot throughput is close); ② version and tuning parity; ③ the metric (throughput vs P99 vs goodput). The more productive stance: treat the two as <strong>two solutions in one design space</strong> — the "vs vLLM" verdicts closing each chapter of this guide are exactly that lens.</p>
+      </div>
+    </details>
+
+    <h2 id="c1-2"><span class="hnum">1.2</span>When to choose SGLang — and when not to</h2>
+    <div class="compare-grid">
+      <div class="mini-card"><div class="mc-k">Choose it ✓</div><b>Agent / multi-turn / few-shot prefix-heavy traffic</b><p>Any-depth prefix reuse plus cache-aware scheduling beats block-granular schemes on hit rate.</p></div>
+      <div class="mini-card"><div class="mc-k">Choose it ✓</div><b>Large-scale MoE (DeepSeek family)</b><p>The public best practice for DP attention + wide EP came from the SGLang team's blog; the community moves fastest here.</p></div>
+      <div class="mini-card"><div class="mc-k">Choose it ✓</div><b>Structured-output-heavy services</b><p>Compressed FSM + jump-forward is both fast and airtight on JSON-dense workloads.</p></div>
+      <div class="mini-card"><div class="mc-k">Careful ⚠</div><b>Broadest model/hardware coverage needed</b><p>vLLM still leads on day-0 model support, hardware backends, and the surrounding ecosystem (K8s orchestration, docs depth).</p></div>
+    </div>
+    <p>One-line verdict: <strong>the more shared prefixes and call structure in your traffic, the bigger SGLang's edge</strong>; on generic single-shot completion the two are neck and neck — pick the one your team knows.</p>
+
+    <h2 id="c1-3"><span class="hnum">1.3</span>Hands-on: launch_server and the two APIs</h2>
+    <p class="code-cap">shell · install and launch (Linux + NVIDIA GPU)</p>
+    <pre class="code"><code>uv pip install <span class="st">"sglang[all]"</span>
+
+<span class="cm"># launch the server (default port 30000)</span>
+python -m sglang.launch_server \
+  --model-path Qwen/Qwen2.5-7B-Instruct \
+  --port <span class="st">30000</span></code></pre>
+    <p class="code-cap">python · OpenAI-compatible API — identical client code to vLLM</p>
+    <pre class="code"><code><span class="kw">from</span> openai <span class="kw">import</span> OpenAI
+
+client = OpenAI(base_url=<span class="st">"http://localhost:30000/v1"</span>, api_key=<span class="st">"EMPTY"</span>)
+resp = client.chat.completions.create(
+    model=<span class="st">"Qwen/Qwen2.5-7B-Instruct"</span>,
+    messages=[{<span class="st">"role"</span>: <span class="st">"user"</span>, <span class="st">"content"</span>: <span class="st">"Explain RadixAttention in one sentence"</span>}],
+)
+print(resp.choices[0].message.content)</code></pre>
+    <p>Besides the OpenAI surface there's a <strong>native <code>/generate</code> endpoint</strong> that accepts token-level parameters and returns metadata — including <code>cached_tokens</code>, how many of this request's tokens hit the cache. Use it while learning to watch cache behavior; use the OpenAI surface for integration. The startup log deserves a line-by-line read too: memory profiling, KV pool capacity (<code>#token</code>), the chosen attention backend — each line maps to <a class="xguide" href="vllm-en.html" data-guide="vllm" data-hash="#c2-2">vLLM's startup arithmetic</a>.</p>
+
+    <h2 id="c1-4"><span class="hnum">1.4</span>Key flags and benchmarking</h2>
+    <div class="table-scroll">
+      <table>
+        <thead><tr><th>Flag</th><th>What it does</th><th>vLLM counterpart</th></tr></thead>
+        <tbody>
+          <tr><td><code>--mem-fraction-static</code></td><td>fraction of GPU memory for weights + KV pool</td><td>≈ <code>--gpu-memory-utilization</code></td></tr>
+          <tr><td><code>--context-length</code></td><td>max context per request</td><td>≈ <code>--max-model-len</code></td></tr>
+          <tr><td><code>--max-running-requests</code></td><td>concurrent request cap</td><td>≈ <code>--max-num-seqs</code></td></tr>
+          <tr><td><code>--chunked-prefill-size</code></td><td>prefill chunk size (-1 disables)</td><td>≈ <code>--max-num-batched-tokens</code> (§3.3)</td></tr>
+          <tr><td><code>--schedule-policy lpm</code></td><td>scheduling policy: lpm (longest prefix match, default) / fcfs …</td><td><strong>no vLLM equivalent</strong> — cache-aware scheduling (§2.4)</td></tr>
+          <tr><td><code>--schedule-conservativeness</code></td><td>how aggressively memory headroom is estimated; affects preemption</td><td>a knob vLLM keeps implicit, SGLang exposes</td></tr>
+          <tr><td><code>--disable-radix-cache</code></td><td>turn the radix cache off (for ablations)</td><td>≈ <code>--no-enable-prefix-caching</code></td></tr>
+          <tr><td><code>--tp / --dp / --ep-size</code></td><td>tensor / data / expert parallelism</td><td>same concepts; see Chapter 6</td></tr>
+          <tr><td><code>--enable-torch-compile</code></td><td>torch.compile (notable decode gains on small models)</td><td>vLLM V1 defaults on; SGLang opts in</td></tr>
+          <tr><td><code>--speculative-algorithm EAGLE3</code></td><td>speculative decoding (EAGLE family)</td><td>≈ <code>--speculative-config</code></td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p class="code-cap">shell · benchmarking — same methodology as vLLM guide §2.5</p>
+    <pre class="code"><code>python -m sglang.bench_serving --backend sglang \
+  --num-prompts <span class="st">200</span> --request-rate <span class="st">8</span>
+<span class="cm"># shared-prefix workloads: --dataset-name generated-shared-prefix</span></code></pre>
+    <p>Suggested experiments (into your notebook): ① benchmark a shared-prefix dataset with and without <code>--disable-radix-cache</code>, compare TTFT and <code>cached_tokens</code> — the empirical appetizer for Chapter 2; ② compare <code>--schedule-policy fcfs</code> against the default <code>lpm</code> and watch the hit rate (§2.4 explains why). The metric system (TTFT/ITL/throughput/goodput) is exactly <a class="xguide" href="vllm-en.html" data-guide="vllm" data-hash="#c2-5">vLLM guide §2.5</a> — not repeated here.</p>
+
+    <div class="notes" data-notes="c1">
+      <p class="cl-title">Chapter 1 · My notes</p>
+      <textarea placeholder="Your takeaways, questions, experiment data… auto-saved in this browser; export everything as Markdown from the sidebar."></textarea>
+    </div>
+
+    <div class="checklist" data-stage="c1">
+      <p class="cl-title">Chapter 1 · Checklist</p>
+      <label class="check-item"><input type="checkbox"><span>Can name SGLang's three cards and the founding question behind them (LLM programs)</span></label>
+      <label class="check-item"><input type="checkbox"><span>Can give a reasoned SGLang-vs-vLLM verdict for a concrete workload</span></label>
+      <label class="check-item"><input type="checkbox"><span>Ran launch_server and observed cached_tokens via the native /generate API</span></label>
+      <label class="check-item"><input type="checkbox"><span>Completed the radix-cache on/off ablation and recorded the TTFT gap</span></label>
+      <label class="check-item"><input type="checkbox"><span>Can map 5+ SGLang flags to their vLLM counterparts</span></label>
+    </div>
+
+    <div class="pager">
+      <button data-goto="s-home"><small>← 0x00</small>Overview · Book Map</button>
+      <button class="next" data-goto="c2"><small>0x02 →</small>Ch. 2 · RadixAttention</button>
+    </div>
+  </div>
+</section>

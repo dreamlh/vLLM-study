@@ -1,0 +1,288 @@
+<!-- ================================================================
+     0x06 Chapter 6 · Distributed & Production
+================================================================ -->
+<section class="stage" id="c6">
+  <header class="stage-head">
+    <div class="wrap">
+      <p class="eyebrow">Chapter 6 · 0x06 · Scale &amp; Production</p>
+      <h1>Distributed &amp; production: from one GPU to a cluster</h1>
+      <div class="stage-meta">
+        <span>Suggested time <b>ongoing</b></span>
+        <span>Outcome <b>one real performance win, or one merged PR</b></span>
+      </div>
+    </div>
+  </header>
+
+  <div class="wrap">
+    <div class="toc">
+      <p class="toc-title">In this chapter</p>
+      <ol>
+        <li><a href="#c6-1"><span class="tno">6.1</span>Profiling in practice</a></li>
+        <li><a href="#c6-2"><span class="tno">6.2</span>The parallelism landscape: TP / PP / EP / DP bills</a></li>
+        <li><a href="#c6-3"><span class="tno">6.3</span>PD disaggregation: prefill and decode move apart</a></li>
+        <li><a href="#c6-4"><span class="tno">6.4</span>Production: routing, autoscaling, multi-instance</a></li>
+        <li><a href="#c6-5"><span class="tno">6.5</span>The ecosystem beyond vLLM</a></li>
+        <li><a href="#c6-6"><span class="tno">6.6</span>Joining the community: issue to PR</a></li>
+      </ol>
+    </div>
+
+    <p class="lead">By now you can read it and change it. This chapter widens the lens from one GPU to a cluster: first learn to measure (no measurement, no optimization), then the communication bills of the four parallelisms, then the most active direction since 2025 — PD disaggregation and large-scale orchestration. Finally, give something back.</p>
+
+    <h2 id="c6-1"><span class="hnum">6.1</span>Profiling in practice</h2>
+    <ul>
+      <li><strong>Measure before touching</strong>: launch with <code>VLLM_TORCH_PROFILER_DIR=/tmp/traces</code>, capture with the bench tool's <code>--profile</code> switch, open the trace in <a class="ref" href="https://ui.perfetto.dev">Perfetto</a>: what the CPU does inside each step, where the GPU gaps are, which kernel dominates. Go lower with Nsight Systems (<code>nsys profile</code>).</li>
+      <li><strong>Triage by thirds</strong>: big GPU gaps → launch-bound (are CUDA Graphs on? is tokenize in the engine process? profile Python with py-spy); GEMM kernels dominate at small batch → memory-bound (quantize, speculate); attention kernels dominate → long-context effect (KV FP8, switch backends). Chapter 1's roofline is the triage desk.</li>
+      <li><strong>Scheduler tuning</strong>: with a real traffic distribution, sweep <code>max_num_batched_tokens</code> and <code>max_num_seqs</code> to maximize goodput under your TTFT SLO — the most common and most instructive production exercise.</li>
+    </ul>
+    <details class="deep">
+      <summary>Deep dive: a full profiling walk and the pathology gallery</summary>
+      <div class="deep-body">
+        <p class="code-cap">shell · capture 20 seconds of system-wide trace (server under load)</p>
+        <pre class="code"><code>nsys profile -t cuda,nvtx --duration=<span class="st">20</span> -o vllm_trace \
+  --attach-pid $(pgrep -f <span class="st">"EngineCore"</span>)
+<span class="cm"># or torch profiler: set VLLM_TORCH_PROFILER_DIR=/tmp/traces before launch,</span>
+<span class="cm"># run vllm bench serve ... --profile, drop the result into ui.perfetto.dev</span></code></pre>
+        <p>With the timeline open, match the pathology:</p>
+        <ul style="margin-bottom:0">
+          <li><strong>Regular holes in the GPU row</strong> (a seam between steps) → CPU/launch-bound: check whether enforce-eager disabled CUDA Graphs, whether tokenize crowds the engine process, whether Python has a hotspot (grab it with py-spy).</li>
+          <li><strong>A few very long kernels dominate, and they're GEMMs</strong> → compute-bound: normal for prefill; if decode looks like this, the batch is already past the roofline ridge — add GPUs, don't add batch.</li>
+          <li><strong>Attention kernels grow over time</strong> → long-context effect: sessions are lengthening and KV reads dominate (§1.4's deep-dive ledger); enable KV FP8, consider PD disaggregation.</li>
+          <li><strong>NCCL kernels (AllReduce) loom large</strong> → communication-bound: TP crossed a NUMA/PCIe boundary, or try lower TP with more DP; at small batch check that custom allreduce is active.</li>
+          <li><strong>Periodic full stalls</strong> → look for preemption storms (check <code>num_preemptions_total</code>) or prefix-cache eviction thrash.</li>
+        </ul>
+      </div>
+    </details>
+
+    <h2 id="c6-2"><span class="hnum">6.2</span>The parallelism landscape: TP / PP / EP / DP bills</h2>
+    <p>Every parallelism answers the same question: <strong>how do you split the model or the traffic, and where does the communication go?</strong> Start with TP's structure inside one Transformer layer:</p>
+
+    <div class="fig">
+      <svg viewBox="0 0 680 250" role="img" aria-label="Tensor parallelism inside one Transformer layer">
+        <text x="10" y="18" class="svg-label">One layer under TP=2 (each GPU computes half; two AllReduce merge points)</text>
+        <rect x="10" y="40" width="60" height="150" rx="8" class="svg-box"/>
+        <text x="40" y="112" text-anchor="middle" class="svg-label" font-size="12">input</text>
+        <text x="40" y="130" text-anchor="middle" class="svg-small">x (full)</text>
+        <g>
+          <rect x="100" y="40" width="110" height="64" rx="8" fill="var(--teal-soft)" stroke="var(--teal)"/>
+          <text x="112" y="63" class="svg-label" font-size="12">QKV proj ↓cols</text>
+          <text x="112" y="82" class="svg-small">GPU0: h0-15</text>
+          <text x="112" y="96" class="svg-small">GPU1: h16-31</text>
+          <rect x="100" y="126" width="110" height="64" rx="8" fill="var(--teal-soft)" stroke="var(--teal)"/>
+          <text x="112" y="149" class="svg-label" font-size="12">Attention</text>
+          <text x="112" y="168" class="svg-small">each: own heads</text>
+          <text x="112" y="182" class="svg-small">KV split too</text>
+        </g>
+        <rect x="240" y="80" width="100" height="64" rx="8" fill="var(--teal-soft)" stroke="var(--teal)"/>
+        <text x="252" y="103" class="svg-label" font-size="12">O proj ↓rows</text>
+        <text x="252" y="122" class="svg-small">partial sums</text>
+        <rect x="370" y="80" width="86" height="64" rx="8" fill="var(--gold-soft)" stroke="var(--gold)"/>
+        <text x="382" y="107" class="svg-label" font-size="12">AllReduce</text>
+        <text x="382" y="126" class="svg-small">①</text>
+        <rect x="486" y="40" width="100" height="64" rx="8" fill="var(--teal-soft)" stroke="var(--teal)"/>
+        <text x="498" y="63" class="svg-label" font-size="12">gate/up ↓cols</text>
+        <text x="498" y="82" class="svg-small">SwiGLU halves</text>
+        <rect x="486" y="126" width="100" height="64" rx="8" fill="var(--teal-soft)" stroke="var(--teal)"/>
+        <text x="498" y="149" class="svg-label" font-size="12">down ↓rows</text>
+        <text x="498" y="168" class="svg-small">partial sums</text>
+        <rect x="606" y="80" width="64" height="64" rx="8" fill="var(--gold-soft)" stroke="var(--gold)"/>
+        <text x="614" y="107" class="svg-label" font-size="12">AllRed.</text>
+        <text x="614" y="126" class="svg-small">②</text>
+        <text x="10" y="222" class="svg-small">· Column splits: no comms needed; row splits: partial sums → AllReduce — exactly twice per layer</text>
+        <text x="10" y="242" class="svg-small">· Per AllReduce ≈ batch_tokens × hidden × 2B × 2/layer × layers — why TP eats NVLink</text>
+      </svg>
+    </div>
+
+    <div class="table-scroll">
+      <table>
+        <thead><tr><th>Parallelism</th><th>What splits</th><th>Communication pattern</th><th>When to use</th></tr></thead>
+        <tbody>
+          <tr><td><b>TP</b> tensor</td><td>every layer's weights + KV cache</td><td>2 AllReduce per layer, <strong>on the critical path</strong>; needs NVLink-class links</td><td>model doesn't fit one GPU; first choice for latency; rarely across machines</td></tr>
+          <tr><td><b>PP</b> pipeline</td><td>layers into stages</td><td>activations at stage borders only — point-to-point, small, <strong>slow-network tolerant</strong></td><td>scaling across machines; costs pipeline bubbles, needs concurrency to fill</td></tr>
+          <tr><td><b>EP</b> expert</td><td>MoE experts across GPUs</td><td>2 All-to-All per layer (dispatch/combine); needs fast kernels (DeepEP)</td><td>DeepSeek-V3, Qwen-MoE and other sparse models; load balance is the hard part</td></tr>
+          <tr><td><b>DP</b> data</td><td>nothing — replicate the model, split traffic</td><td>almost none at inference (MoE requires synchronized stepping)</td><td>horizontal throughput; attention of MLA models uses DP rather than TP</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p>Practical combos: TP inside the box, PP across boxes is the classic pairing (<code>-tp 8 -pp 2</code>); for big MoE the mainstream is <strong>DP for attention + wide EP for the expert FFNs</strong> (DeepSeek's published architecture). Multi-node runs orchestrate via Ray or multiprocessing. Further reading: the <a class="ref" href="https://docs.vllm.ai/en/latest/serving/parallelism_scaling.html">official parallelism docs</a> and <code>vllm/distributed/</code>.</p>
+    <details class="deep">
+      <summary>Deep dive: the four bills, with numbers and implementation notes</summary>
+      <div class="deep-body">
+        <p><strong>TP's bill</strong>: two AllReduces per layer per token, each moving hidden_size × 2 bytes. Llama-70B (hidden 8192, 80 layers): ≈ 2 × 80 × 8192 × 2B ≈ <strong>2.6 MB per token per direction</strong> inside the TP group; at batch 512 that's 1.3 GB per step — ~1.5ms on NVLink (900 GB/s), tolerable; ~20ms on PCIe (64 GB/s), which devours the whole step. That's the quantitative basis of "TP stays inside the NVLink domain". Small messages are latency-dominated, so vLLM ships a <strong>custom allreduce</strong> (one-shot/two-shot algorithms bypassing NCCL's fixed overhead) that pays off visibly for small-batch decode.</p>
+        <p><strong>PP's bill</strong>: one activation transfer per stage boundary (batch_tokens × hidden × 2B, independent of layer count) — friendly across machines. The cost is the <strong>bubble</strong>: roughly (p−1)/m for p stages and m in-flight microbatches — and in serving, m is just "batches in flight", which continuous batching supplies naturally; so vLLM's PP hums under load and disappoints when idle.</p>
+        <p><strong>EP's bill</strong>: two All-to-Alls per layer — dispatch (each token to its top-k experts' ranks) and combine (weighted results back). Volume scales with top-k, not expert count, but it is <strong>brutally latency-sensitive</strong> (every rank waits on every rank), hence dedicated communication kernels like DeepEP (normal and low-latency modes). The other half of the problem is <strong>load balancing</strong>: the rank hosting a hot expert becomes the barrel's shortest stave; EPLB (expert replication and placement) flattens it by cloning hot experts — DeepSeek-V3's paper §3 is the most complete public description of this stack.</p>
+        <p><strong>DP's MoE trap</strong>: attention ranks run independently, but EP's All-to-All requires <strong>all ranks to step together</strong> — a rank with no requests must feed a dummy batch or the collective deadlocks. vLLM's DP coordinator manages exactly this (<code>vllm/v1/engine/coordinator.py</code>). Once you see it, "why MoE deployments fear uneven traffic" stops being mysterious.</p>
+      </div>
+    </details>
+    <details class="deep">
+      <summary>Deep dive: why does MLA attention use DP instead of TP?</summary>
+      <div class="deep-body">
+        <p>TP splits attention on the premise that "heads can move apart" — a GQA model with 8 KV heads under TP=8 gives each GPU one head and an eighth of the KV cache. But MLA's KV is <strong>one shared latent vector</strong> (§1.2.3): there's no head dimension to split, so under TP every GPU must hold the <em>full</em> latent cache — memory × TP, pure waste. Hence the standard DeepSeek-class layout: attention replicated with different requests per rank (DP), expert FFNs spread cluster-wide (EP) — two parallelisms interleaved per layer in one model. This is also why vLLM composes <code>--data-parallel-size</code> with expert parallelism.</p>
+      </div>
+    </details>
+
+    <h2 id="c6-3"><span class="hnum">6.3</span>PD disaggregation: prefill and decode move apart</h2>
+    <p>Chapter 1 said it: prefill is compute-bound, decode memory-bound — two workloads fighting over one GPU are doomed to interfere, and chunked prefill only softens it. <strong>Prefill-decode disaggregation</strong> separates them onto different GPU pools: the prefill pool computes the prompt, ships the KV cache over RDMA / NVLink to the decode pool, which generates on (ideas from <a class="ref" href="https://arxiv.org/abs/2401.09670">DistServe</a> and <a class="ref" href="https://arxiv.org/abs/2311.18677">Splitwise</a>; Kimi's <a class="ref" href="https://arxiv.org/abs/2407.00079">Mooncake</a> is the at-scale engineering chronicle).</p>
+
+    <div class="fig">
+      <svg viewBox="0 0 680 240" role="img" aria-label="PD disaggregation: prefill and decode pools linked by KV transfer">
+        <rect x="240" y="14" width="200" height="44" rx="10" class="svg-box"/>
+        <text x="340" y="34" text-anchor="middle" class="svg-label">Smart Router</text>
+        <text x="340" y="50" text-anchor="middle" class="svg-small">prefix-aware · load-aware</text>
+        <rect x="20" y="100" width="270" height="110" rx="12" fill="none" stroke="var(--purple)" stroke-dasharray="5 4"/>
+        <text x="32" y="92" class="svg-small" fill="var(--purple)">PREFILL pool · compute-bound · guards TTFT</text>
+        <rect x="36" y="116" width="110" height="76" rx="8" class="svg-box"/>
+        <text x="48" y="140" class="svg-label" font-size="12">vLLM inst. P1</text>
+        <text x="48" y="158" class="svg-small">compute GPUs</text>
+        <text x="48" y="174" class="svg-small">prompts only</text>
+        <rect x="158" y="116" width="110" height="76" rx="8" class="svg-box"/>
+        <text x="170" y="140" class="svg-label" font-size="12">vLLM inst. P2</text>
+        <text x="170" y="158" class="svg-small">scales alone</text>
+        <rect x="390" y="100" width="270" height="110" rx="12" fill="none" stroke="var(--green)" stroke-dasharray="5 4"/>
+        <text x="402" y="92" class="svg-small" fill="var(--green)">DECODE pool · memory-bound · guards ITL</text>
+        <rect x="406" y="116" width="110" height="76" rx="8" class="svg-box"/>
+        <text x="418" y="140" class="svg-label" font-size="12">vLLM inst. D1</text>
+        <text x="418" y="158" class="svg-small">big-memory GPUs</text>
+        <text x="418" y="174" class="svg-small">generation only</text>
+        <rect x="528" y="116" width="110" height="76" rx="8" class="svg-box"/>
+        <text x="540" y="140" class="svg-label" font-size="12">vLLM inst. D2</text>
+        <text x="540" y="158" class="svg-small">max throughput</text>
+        <path class="svg-arrow" d="M280 70 C 220 80, 180 88, 160 98"/>
+        <path class="svg-arrow" d="M400 70 C 460 80, 500 88, 520 98"/>
+        <rect x="295" y="140" width="90" height="34" rx="8" fill="var(--gold-soft)" stroke="var(--gold)"/>
+        <text x="340" y="161" text-anchor="middle" class="svg-label" font-size="12">KV transfer</text>
+        <text x="340" y="196" text-anchor="middle" class="svg-small">NIXL / RDMA / NVLink</text>
+        <text x="20" y="232" class="svg-small">· Pools scale and pick GPUs independently; TTFT/ITL SLOs split; cost: KV crosses the network once</text>
+      </svg>
+    </div>
+
+    <p>vLLM's abstraction is the <strong>KV connector</strong>: "where KV comes from / goes to" becomes a plugin — NIXL does RDMA point-to-point, <a class="ref" href="https://github.com/LMCache/LMCache">LMCache</a> adds a GPU/CPU/disk tiered KV pool (cross-instance prefix reuse). Orchestration belongs to the Kubernetes ecosystem: <a class="ref" href="https://github.com/llm-d/llm-d">llm-d</a>, <a class="ref" href="https://github.com/vllm-project/production-stack">vLLM production-stack</a>, and NVIDIA Dynamo all build PD disaggregation + prefix-aware routing on vLLM. When it's worth it: <strong>big traffic, long prompts (transfer amortizes), strict SLOs</strong>; at small scale, chunked-prefill co-location usually wins — don't architect for architecture's sake.</p>
+    <details class="deep">
+      <summary>Deep dive: how KV moves — the transfer bill and engineering details</summary>
+      <div class="deep-body">
+        <p><strong>Transfer volume</strong>: it's §1.2's KV size — Llama-8B, an 8K prompt ≈ 1 GB. A 400 Gb/s RDMA NIC moves 1 GB in ~20ms: small next to 150ms+ of prefill, but for prompts of a few hundred tokens the fixed costs (connection setup, metadata handshake) dominate — "don't disaggregate short requests" is consensus, and Mooncake and llm-d both support <strong>conditional disaggregation</strong> by prompt length (short ones run in place).</p>
+        <p><strong>Hiding the latency</strong>: good implementations stream <strong>layer by layer</strong> — as prefill finishes layer i, that layer's KV departs immediately, overlapping transfer with compute so the decode side barely notices. NIXL abstracts the transports (RDMA / GPUDirect / NVLink) behind one API; vLLM's NixlConnector uses it for GPU-to-GPU direct transfers (no CPU bounce, no disk).</p>
+        <p><strong>The shape of a deployment</strong>: <code>--kv-transfer-config</code> declares connector and role (producer/consumer); a proxy sends the request to a prefill instance first, then hands it to a decode instance on the "KV ready" signal. Production orchestrators add: a global prefix-pool query before computing anything (does the cluster already hold this KV?), independent HPA per pool, and SLO-driven P:D ratios (long-prompt traffic → more P; long-output traffic → more D). <strong>The mental anchor: PD disaggregation promotes the KV cache from instance-private state to a first-class cluster citizen.</strong></p>
+      </div>
+    </details>
+
+    <h2 id="c6-4"><span class="hnum">6.4</span>Production: routing, autoscaling, multi-instance</h2>
+    <ul>
+      <li><strong>Prefix-aware routing</strong>: with replicas, route same-session / same-system-prompt requests to the same instance — prefix-cache hit rate decides success, and random round-robin halves it.</li>
+      <li><strong>Autoscaling signals</strong>: use §2.6's <code>num_requests_waiting</code> and KV usage for HPA — far more sensitive than GPU utilization (which sits at 100% regardless of headroom).</li>
+      <li><strong>Rollouts and resilience</strong>: model loading takes minutes, so rolling upgrades need readiness probes (<code>/health</code>); rehearse long-request draining, preemption alerts, and OOM auto-restart in advance.</li>
+      <li><strong>Sleep mode and elasticity</strong>: vLLM supports sleep/wake (weights offloaded to CPU to release GPU memory), pairing with elastic schedulers for tidal traffic.</li>
+    </ul>
+
+    <h2 id="c6-5"><span class="hnum">6.5</span>The ecosystem beyond vLLM</h2>
+    <div class="table-scroll">
+      <table>
+        <thead><tr><th>Engine</th><th>Positioning &amp; trade-offs</th><th>Design worth stealing</th></tr></thead>
+        <tbody>
+          <tr><td><a class="ref" href="https://github.com/sgl-project/sglang">SGLang</a></td><td>vLLM's open-source peer; throughput crown trades hands, equally active community</td><td><strong>RadixAttention</strong>: prefix cache as a radix tree, natively handling tree-shaped forks (multi-turn, parallel exploration) with reuse and eviction — the other elegant answer to the same problem as vLLM's hash chain</td></tr>
+          <tr><td><a class="ref" href="https://github.com/NVIDIA/TensorRT-LLM">TensorRT-LLM</a></td><td>NVIDIA official; compile-time extreme optimization, N-card ecosystem lock-in</td><td>the ceiling reference for kernel optimization; FP4 and new hardware features land here first</td></tr>
+          <tr><td><a class="ref" href="https://github.com/ggml-org/llama.cpp">llama.cpp / Ollama</a></td><td>edge and personal devices; CPU/Metal-friendly, GGUF ecosystem</td><td>extreme quantization-format engineering; complements rather than competes with vLLM</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p>The value of comparative reading: seeing two solutions to one problem (e.g. prefix reuse) teaches the design space's trade-offs, instead of taking vLLM's choices as the only answer. SGLang's <a class="ref" href="https://arxiv.org/abs/2312.07104">RadixAttention paper</a> deserves a close read.</p>
+    <details class="deep">
+      <summary>Deep dive: RadixAttention vs the hash chain — two data structures, one problem</summary>
+      <div class="deep-body">
+        <p>SGLang organizes all cached sequences into a <strong>radix tree</strong>: edges carry token segments, nodes map to KV pages, and common prefixes naturally share the root path. A hit is a longest-match walk from the root (no hashing, and it matches prefixes of <em>any</em> length, not just whole blocks); eviction prunes zero-reference leaves (LRU); and the scheduler can even reorder the queue by "who matches the tree deepest" (cache-aware scheduling), pushing hit rates higher still. The price: the tree is a <strong>globally mutable structure</strong> with trickier concurrency. vLLM's hash chain flattens the structure into a dictionary: lock-free, O(1), block-granular — coarser hits (multiples of 16) in exchange for radical simplicity and the "zero-overhead" guarantee. A tree versus a table: elegance is never free, and both implementations reward reading.</p>
+      </div>
+    </details>
+
+    <h2 id="c6-6"><span class="hnum">6.6</span>Joining the community: issue to PR</h2>
+    <ul>
+      <li>Start from <a class="ref" href="https://github.com/vllm-project/vllm/issues?q=is%3Aissue+is%3Aopen+label%3A%22good+first+issue%22">good first issue</a>; <strong>reproducing and fixing one bug</strong> is the fastest way into the codebase.</li>
+      <li>The classic first substantial PR: <strong>adding support for a new model</strong> — §5.7's knowledge is exactly enough; follow the <a class="ref" href="https://docs.vllm.ai/en/latest/contributing/model/">official guide</a>.</li>
+      <li>Join the <a class="ref" href="https://slack.vllm.ai">vLLM Slack</a>, attend the biweekly office hours; follow the <a class="ref" href="https://blog.vllm.ai">blog</a> and release notes for the version cadence.</li>
+      <li>PR soft skills: small commits, benchmarks as arguments, all-green CI before requesting review — reviewer bandwidth is scarce, and being easy to review is the biggest merge accelerator.</li>
+    </ul>
+
+    <div class="notes" data-notes="c6">
+      <p class="cl-title">Chapter 6 · My notes</p>
+      <textarea placeholder="Your takeaways, questions, experiment data… auto-saved in this browser; export everything as Markdown from the sidebar."></textarea>
+    </div>
+
+    <div class="checklist" data-stage="c6">
+      <p class="cl-title">Chapter 6 · Checklist</p>
+      <label class="check-item"><input type="checkbox"><span>Captured a profiler trace; can name the biggest cost in a decode step and classify the bottleneck</span></label>
+      <label class="check-item"><input type="checkbox"><span>Can choose a parallelism strategy for a given model + hardware + SLO, with the communication bill as evidence</span></label>
+      <label class="check-item"><input type="checkbox"><span>Can draw the PD-disaggregation architecture, trace the KV flow, and say when NOT to use it</span></label>
+      <label class="check-item"><input type="checkbox"><span>Reproduced an issue or submitted a PR</span></label>
+    </div>
+
+    <div class="pager">
+      <button data-goto="c5"><small>← 0x05</small>Ch. 5 · Source Deep Dive</button>
+      <button class="next" data-goto="s-refs"><small>0x07 →</small>Appendix · References</button>
+    </div>
+  </div>
+</section>
+
+<!-- ================================================================
+     0x07 Appendix · References
+================================================================ -->
+<section class="stage" id="s-refs">
+  <header class="stage-head">
+    <div class="wrap">
+      <p class="eyebrow">Appendix · 0x07 · References</p>
+      <h1>References</h1>
+      <div class="stage-meta"><span>★ count = priority · ordered by chapter</span></div>
+    </div>
+  </header>
+
+  <div class="wrap">
+    <h2 style="border-top:none; padding-top:0">Papers</h2>
+    <div class="table-scroll">
+      <table>
+        <thead><tr><th>Paper</th><th>Topic</th><th>Ch.</th><th>Priority</th></tr></thead>
+        <tbody>
+          <tr><td><a class="ref" href="https://arxiv.org/abs/2309.06180">PagedAttention (vLLM)</a></td><td>paged KV cache, SOSP 2023 — vLLM's founding paper</td><td>3</td><td>★★★</td></tr>
+          <tr><td><a class="ref" href="https://www.usenix.org/conference/osdi22/presentation/yu">Orca</a></td><td>continuous &amp; selective batching, OSDI 2022</td><td>3</td><td>★★★</td></tr>
+          <tr><td><a class="ref" href="https://arxiv.org/abs/2403.02310">Sarathi-Serve</a></td><td>chunked prefill and the latency-throughput balance</td><td>3</td><td>★★☆</td></tr>
+          <tr><td><a class="ref" href="https://arxiv.org/abs/2211.17192">Leviathan et al.</a> / <a class="ref" href="https://arxiv.org/abs/2302.01318">Chen et al.</a></td><td>speculative decoding theory (rejection sampling preserves the distribution)</td><td>4</td><td>★★★</td></tr>
+          <tr><td><a class="ref" href="https://arxiv.org/abs/2401.15077">EAGLE</a> / <a class="ref" href="https://arxiv.org/abs/2503.01840">EAGLE-3</a></td><td>feature-space drafting; today's strongest speculation</td><td>4</td><td>★★☆</td></tr>
+          <tr><td><a class="ref" href="https://arxiv.org/abs/2401.10774">Medusa</a></td><td>multiple decoding heads + tree verification</td><td>4</td><td>★☆☆</td></tr>
+          <tr><td><a class="ref" href="https://arxiv.org/abs/2412.19437">DeepSeek-V3</a></td><td>MTP, MLA, and wide EP in one system</td><td>1/4/6</td><td>★★☆</td></tr>
+          <tr><td><a class="ref" href="https://arxiv.org/abs/2205.14135">FlashAttention</a> / <a class="ref" href="https://arxiv.org/abs/2307.08691">FA2</a> / <a class="ref" href="https://arxiv.org/abs/2407.08608">FA3</a></td><td>the IO-aware attention-kernel trilogy</td><td>4</td><td>★★☆</td></tr>
+          <tr><td><a class="ref" href="https://arxiv.org/abs/2306.00978">AWQ</a> / <a class="ref" href="https://arxiv.org/abs/2210.17323">GPTQ</a> / <a class="ref" href="https://arxiv.org/abs/2211.10438">SmoothQuant</a></td><td>the three mainstream post-training quantizations</td><td>4</td><td>★★☆</td></tr>
+          <tr><td><a class="ref" href="https://arxiv.org/abs/2405.04434">DeepSeek-V2 (MLA)</a></td><td>latent attention's origin and the absorption trick</td><td>1</td><td>★☆☆</td></tr>
+          <tr><td><a class="ref" href="https://arxiv.org/abs/2401.09670">DistServe</a> / <a class="ref" href="https://arxiv.org/abs/2311.18677">Splitwise</a></td><td>the founding pair of PD disaggregation</td><td>6</td><td>★★☆</td></tr>
+          <tr><td><a class="ref" href="https://arxiv.org/abs/2407.00079">Mooncake</a></td><td>Kimi's KV-centric disaggregation, engineering chronicle</td><td>6</td><td>★☆☆</td></tr>
+          <tr><td><a class="ref" href="https://arxiv.org/abs/2312.07104">SGLang (RadixAttention)</a></td><td>radix-tree prefix cache — the other solution</td><td>6</td><td>★★☆</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h2>Official docs and code</h2>
+    <ul>
+      <li><a class="ref" href="https://docs.vllm.ai">docs.vllm.ai</a> — the hub. Focus: <strong>Design Documents</strong> (architecture and subsystem designs), Features (spec decode / structured outputs / LoRA), Serving (parallelism and deployment), Contributing (new-model guide). ★★★</li>
+      <li><a class="ref" href="https://blog.vllm.ai">blog.vllm.ai</a> — motivation and measurements for every major feature. Must-reads: the <a class="ref" href="https://blog.vllm.ai/2025/01/27/v1-alpha-release.html">V1 architecture post</a>, torch.compile integration, per-release performance recaps. ★★★</li>
+      <li><a class="ref" href="https://github.com/vllm-project/vllm">github.com/vllm-project/vllm</a> — source, issues, <code>[RFC]</code> design threads, release notes. ★★★</li>
+    </ul>
+
+    <h2>Hands-on and tooling</h2>
+    <ul>
+      <li><a class="ref" href="https://github.com/karpathy/nanoGPT">nanoGPT</a> + <a class="ref" href="https://www.youtube.com/watch?v=kCc8FmEb1nY">Let's build GPT</a> — Transformer fundamentals (Ch. 1).</li>
+      <li><a class="ref" href="https://github.com/GeeeekExplorer/nano-vllm">nano-vllm</a> — a ~1200-line miniature vLLM (paged KV + scheduler); the perfect warm-up before the real source (Ch. 5).</li>
+      <li><a class="ref" href="https://github.com/vllm-project/llm-compressor">llm-compressor</a> — the official quantization toolchain (Ch. 4); <a class="ref" href="https://github.com/EleutherAI/lm-evaluation-harness">lm-eval</a> — acceptance testing.</li>
+      <li><a class="ref" href="https://github.com/LMCache/LMCache">LMCache</a> / <a class="ref" href="https://github.com/llm-d/llm-d">llm-d</a> / <a class="ref" href="https://github.com/vllm-project/production-stack">production-stack</a> — KV pools and K8s orchestration (Ch. 6).</li>
+      <li><a class="ref" href="https://ui.perfetto.dev">Perfetto</a> / Nsight Systems — trace analysis (Ch. 6).</li>
+    </ul>
+
+    <h2>Glossary</h2>
+    <p>Every term with a <span class="term" data-tip="Like this — hover (or tap) to see the explanation.">dotted underline</span> in the text shows its explanation on hover; here is the full collection for reference.</p>
+    <div id="glossary"></div>
+
+    <div class="callout">
+      <p class="co-title">Staying current</p>
+      <p>vLLM ships roughly one minor release per month (v0.26 as of 2026-07). Don't chase every version — <strong>watch two places</strong>: feature posts on the official blog, and breaking changes in the release notes. The core concepts (paging, unified scheduling, parallel abstractions, KV connectors) are stable; this guide's shelf life far exceeds any specific flag name — check <code>--help</code> and the docs of your installed version for exact fields.</p>
+    </div>
+
+    <div class="pager">
+      <button data-goto="c6"><small>← 0x06</small>Ch. 6 · Distributed &amp; Production</button>
+      <button class="next" data-goto="s-home"><small>0x00 →</small>Back to Overview</button>
+    </div>
+  </div>
+</section>

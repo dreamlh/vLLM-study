@@ -1,0 +1,99 @@
+<!-- ================================================================
+     0x01 Chapter 1 · The Edge Philosophy
+================================================================ -->
+<section class="stage" id="c1">
+  <header class="stage-head">
+    <div class="wrap">
+      <p class="eyebrow">Chapter 1 · 0x01 · Philosophy</p>
+      <h1>The edge philosophy: one man and the C language</h1>
+      <div class="stage-meta">
+        <span>Suggested time <b>2 days</b></span>
+        <span>Outcome <b>draw the GGUF ecosystem; state where edge wins</b></span>
+      </div>
+    </div>
+  </header>
+
+  <div class="wrap">
+    <div class="toc">
+      <p class="toc-title">In this chapter</p>
+      <ol>
+        <li><a href="#c1-1"><span class="tno">1.1</span>The zero-dependency creed: why C/C++</a></li>
+        <li><a href="#c1-2"><span class="tno">1.2</span>The ecosystem: it's shells all the way down</a></li>
+        <li><a href="#c1-3"><span class="tno">1.3</span>Edge vs server: where the border runs</a></li>
+      </ol>
+    </div>
+
+    <p class="lead">In March 2023, Georgi Gerganov spent a weekend getting Meta's leaked LLaMA weights running on a MacBook — no Python, no CUDA, no dependencies, starting from one C++ file. Three years on, that weekend project is the most widely deployed inference engine on Earth: it lives inside every computer running Ollama or LM Studio.</p>
+
+    <h2 id="c1-1"><span class="hnum">1.1</span>The zero-dependency creed: why C/C++</h2>
+    <p>Every quirk of llama.cpp flows from one creed: <strong>run on any machine, installing nothing</strong>. All the technical decisions follow:</p>
+    <ul>
+      <li><strong>Pure C/C++</strong>: no Python runtime, no framework — the build artifact is a few-MB binary that runs from Raspberry Pi to H100. The foundation is the author's own <strong>ggml</strong> tensor library (which also powers whisper.cpp).</li>
+      <li><strong>Quantization as a first-class citizen</strong>: edge memory is precious; 4-bit is the norm, not an option — hence quantization engineering of unmatched depth (Chapter 3).</li>
+      <li><strong>The CPU is a serious backend</strong>: other engines treat CPUs as an afterthought; llama.cpp's CPU path is hand-optimized SIMD to the limit — usable speed without any GPU is what backs the "any machine" promise.</li>
+      <li><strong>mmap loading</strong>: GGUF is laid out to be <strong>memory-mapped and used in place</strong> — second-scale startup, weights shared across processes; a sharp contrast to server engines' minutes-long loads.</li>
+    </ul>
+    <details class="deep">
+      <summary>Deep dive: a history worth knowing — from llama.cpp to the local-AI movement</summary>
+      <div class="deep-body">
+        <p>Timeline: September 2022, ggerganov writes whisper.cpp (Whisper on the edge), validating the ggml route; March 2023, the LLaMA leak, and llama.cpp lands in a weekend; then the community explodes — the GGML format (GGUF's predecessor), K-quants (the legendary June 2023 PR), Metal/CUDA backends in quick succession; August 2023, GGUF stabilizes (self-describing, extensible, mmap-friendly) and becomes the local-model standard; Ollama (2023) and LM Studio package it for consumers. The lesson: <strong>every big company underestimated the demand for "runs on my machine"</strong> — privacy, offline, zero cost, and tinkering built an ecosystem parallel to the cloud. Ggerganov later founded ggml.org to sustain full-time development; governance remains community-style.</p>
+      </div>
+    </details>
+
+    <h2 id="c1-2"><span class="hnum">1.2</span>The ecosystem: it's shells all the way down</h2>
+    <div class="fig">
+      <svg viewBox="0 0 680 300" role="img" aria-label="The GGUF ecosystem: ggml up to Ollama and LM Studio">
+        <rect x="40" y="240" width="600" height="42" rx="8" fill="var(--line)" opacity=".6"/>
+        <text x="340" y="266" text-anchor="middle" class="svg-label">ggml (zero-dep tensor lib: SIMD/Metal/CUDA/Vulkan backends + quant types)</text>
+        <rect x="40" y="180" width="380" height="44" rx="8" fill="var(--gold)" opacity=".85"/>
+        <text x="230" y="207" text-anchor="middle" class="svg-label" fill="#1A1205">llama.cpp (LLM inference + the GGUF format)</text>
+        <rect x="440" y="180" width="200" height="44" rx="8" class="svg-box"/>
+        <text x="540" y="207" text-anchor="middle" class="svg-label" font-size="12.5">whisper.cpp and siblings</text>
+        <rect x="40" y="118" width="180" height="44" rx="8" class="svg-box"/>
+        <text x="130" y="138" text-anchor="middle" class="svg-label" font-size="12.5">llama-cli / llama-server</text>
+        <text x="130" y="154" text-anchor="middle" class="svg-small">official tools (incl. WebUI)</text>
+        <rect x="240" y="118" width="180" height="44" rx="8" class="svg-box"/>
+        <text x="330" y="138" text-anchor="middle" class="svg-label" font-size="12.5">llama-quantize etc.</text>
+        <text x="330" y="154" text-anchor="middle" class="svg-small">quant/convert toolchain</text>
+        <rect x="440" y="118" width="200" height="44" rx="8" class="svg-box"/>
+        <text x="540" y="138" text-anchor="middle" class="svg-label" font-size="12.5">language bindings</text>
+        <text x="540" y="154" text-anchor="middle" class="svg-small">llama-cpp-python etc.</text>
+        <rect x="40" y="46" width="600" height="52" rx="8" fill="var(--teal)" opacity=".8"/>
+        <text x="340" y="68" text-anchor="middle" class="svg-label" fill="#fff">Apps: Ollama · LM Studio · llamafile · Jan …</text>
+        <text x="340" y="87" text-anchor="middle" class="svg-small" fill="#fff">all built on llama.cpp/ggml — the "kernel" of local AI</text>
+        <path class="svg-arrow" d="M340 236 L 340 228"/>
+        <path class="svg-arrow" d="M340 176 L 340 166"/>
+        <path class="svg-arrow" d="M340 114 L 340 102"/>
+        <text x="40" y="296" class="svg-small">· Learning llama.cpp = learning local AI's kernel; every Ollama feature originates here (§5.3)</text>
+      </svg>
+    </div>
+
+    <h2 id="c1-3"><span class="hnum">1.3</span>Edge vs server: where the border runs</h2>
+    <div class="compare-grid">
+      <div class="mini-card"><div class="mc-k">Edge wins ✓</div><b>Privacy and compliance</b><p>Data never leaves the device — a hard requirement for medical, legal, and personal-notes scenarios no cloud can substitute.</p></div>
+      <div class="mini-card"><div class="mc-k">Edge wins ✓</div><b>Zero marginal cost + offline</b><p>No API bill, no network dependency; works on planes and inside air-gapped networks.</p></div>
+      <div class="mini-card"><div class="mc-k">Server wins ✓</div><b>Throughput and concurrency</b><p>batch = 1~4 is edge reality — vLLM chapter 1's "300× batching margin" barely exists here.</p></div>
+      <div class="mini-card"><div class="mc-k">Server wins ✓</div><b>Model ceiling</b><p>Edge is memory-bound (Mac unified memory is the notable exception); tens-of-billions quantized is the comfort zone, hundreds-of-billions stays in the cloud.</p></div>
+    </div>
+    <p>The technical implication deserves spelling out: edge batch≈1 means inference <strong>lives permanently in the memory-bound zone</strong> (the far left of <a class="xguide" href="vllm-en.html" data-guide="vllm" data-hash="#c1-4">vLLM §1.4</a>'s roofline) — so llama.cpp's optimization energy goes not into scheduling and batching but into <strong>making every weight byte smaller (quantization) and every memory access faster (SIMD/backends)</strong>. See that, and the two worlds' technical divergence becomes perfectly clear: one roofline, two ways of life at its two ends.</p>
+
+    <div class="notes" data-notes="c1">
+      <p class="cl-title">Chapter 1 · My notes</p>
+      <textarea placeholder="Your takeaways, questions, experiment data… auto-saved in this browser; export everything as Markdown from the sidebar."></textarea>
+    </div>
+
+    <div class="checklist" data-stage="c1">
+      <p class="cl-title">Chapter 1 · Checklist</p>
+      <label class="check-item"><input type="checkbox"><span>Can state the four technical decisions the zero-dependency creed implies</span></label>
+      <label class="check-item"><input type="checkbox"><span>Can draw the ggml → llama.cpp → apps ecosystem</span></label>
+      <label class="check-item"><input type="checkbox"><span>Can tell the GGUF/K-quants/Ollama timeline and its causality</span></label>
+      <label class="check-item"><input type="checkbox"><span>Can explain the edge/server optimization split in roofline language</span></label>
+      <label class="check-item"><input type="checkbox"><span>Can give edge-or-cloud verdicts for four scenario types</span></label>
+    </div>
+
+    <div class="pager">
+      <button data-goto="s-home"><small>← 0x00</small>Overview · Book Map</button>
+      <button class="next" data-goto="c2"><small>0x02 →</small>Ch. 2 · Hands-on &amp; Building</button>
+    </div>
+  </div>
+</section>

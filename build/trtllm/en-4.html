@@ -1,0 +1,87 @@
+<!-- ================================================================
+     0x04 Chapter 4 · Quantization at the Limit
+================================================================ -->
+<section class="stage" id="c4">
+  <header class="stage-head">
+    <div class="wrap">
+      <p class="eyebrow">Chapter 4 · 0x04 · Quantization</p>
+      <h1>Quantization at the limit: where hardware dividends land first</h1>
+      <div class="stage-meta">
+        <span>Suggested time <b>1 week</b></span>
+        <span>Outcome <b>pick TRT-LLM quantization by GPU generation and goal</b></span>
+      </div>
+    </div>
+  </header>
+
+  <div class="wrap">
+    <div class="toc">
+      <p class="toc-title">In this chapter</p>
+      <ol>
+        <li><a href="#c4-1"><span class="tno">4.1</span>ModelOpt: the official quantization pipeline</a></li>
+        <li><a href="#c4-2"><span class="tno">4.2</span>The hardware ladder: FP8 → NVFP4</a></li>
+        <li><a href="#c4-3"><span class="tno">4.3</span>Speculative decoding and the rest</a></li>
+      </ol>
+    </div>
+
+    <p class="lead">Quantization theory (GPTQ/AWQ math, the W/A/KV trio) is fully covered in <a class="xguide" href="vllm-en.html" data-guide="vllm" data-hash="#c4-2">vLLM guide §4.2</a>. This chapter covers the TRT-LLM increment: <strong>the ModelOpt toolchain, first-mover access to hardware-native formats, and the chemistry between quantization and compilation</strong> — new tensor-core formats always cash in here first.</p>
+
+    <h2 id="c4-1"><span class="hnum">4.1</span>ModelOpt: the official quantization pipeline</h2>
+    <p><a class="ref" href="https://github.com/NVIDIA/TensorRT-Model-Optimizer">TensorRT Model Optimizer</a> (nvidia-modelopt) is NVIDIA's unified model-optimization library: quantization (PTQ/QAT), distillation, pruning, speculative-head training — one API, many formats. Its position matches llm-compressor in the vLLM world, with formats closer to the hardware frontier:</p>
+    <pre class="code"><code><span class="kw">import</span> modelopt.torch.quantization <span class="kw">as</span> mtq
+
+<span class="cm"># calibrate + quantize: one line per format (FP8 / NVFP4 / INT4_AWQ / W4A8…)</span>
+model = mtq.quantize(model, mtq.NVFP4_DEFAULT_CFG, forward_loop=calib)
+<span class="cm"># the exported checkpoint loads in TRT-LLM / vLLM / SGLang alike —</span>
+<span class="cm"># ModelOpt is shared upstream: proof the quantization ecosystem is converging</span></code></pre>
+    <p>An industry fact worth registering: many official FP8/FP4 checkpoints on HuggingFace (DeepSeek and Llama families included) come out of ModelOpt, loadable by vLLM and SGLang too — <strong>the toolchain unifies upstream while engines compete downstream on kernels</strong>. Acceptance methodology (task metrics + business samples, never perplexity alone) is <a class="xguide" href="vllm-en.html" data-guide="vllm" data-hash="#c4-2">vLLM §4.2.3</a> verbatim.</p>
+
+    <h2 id="c4-2"><span class="hnum">4.2</span>The hardware ladder: FP8 → NVFP4</h2>
+    <div class="fig">
+      <svg viewBox="0 0 680 240" role="img" aria-label="Tensor-core precision ladder across NVIDIA generations">
+        <text x="10" y="18" class="svg-label">The tensor-core precision ladder (theoretical compute vs BF16)</text>
+        <rect x="80" y="150" width="120" height="40" rx="6" fill="var(--line)"/>
+        <text x="140" y="175" text-anchor="middle" class="svg-small">BF16 · 1×</text>
+        <text x="140" y="210" text-anchor="middle" class="svg-small">Ampere on</text>
+        <rect x="260" y="110" width="120" height="80" rx="6" fill="var(--teal)" opacity=".8"/>
+        <text x="320" y="147" text-anchor="middle" class="svg-small" fill="#fff">FP8 · 2×</text>
+        <text x="320" y="163" text-anchor="middle" class="svg-small" fill="#fff">E4M3</text>
+        <text x="320" y="210" text-anchor="middle" class="svg-small">Hopper on</text>
+        <rect x="440" y="70" width="120" height="120" rx="6" fill="var(--gold)" opacity=".85"/>
+        <text x="500" y="110" text-anchor="middle" class="svg-small" fill="#1A1205">NVFP4 · 4×</text>
+        <text x="500" y="126" text-anchor="middle" class="svg-small" fill="#1A1205">microscaling blocks</text>
+        <text x="500" y="142" text-anchor="middle" class="svg-small" fill="#1A1205">16 values share a scale</text>
+        <text x="500" y="210" text-anchor="middle" class="svg-small">Blackwell on</text>
+        <text x="10" y="234" class="svg-small">· Each generation hardens last gen's software quant: compute ×2 AND memory ÷2 — TRT-LLM adapts first</text>
+      </svg>
+      <p class="fig-cap"><b>NVFP4 is Blackwell's signature:</b> 4-bit floating point with one FP8 scale shared per 16 values (a microscaling block format) — absorbing outliers far better than fixed-point INT4, with markedly smaller quality loss than last-generation 4-bit schemes, and the compute/memory gains cashed by tensor cores in hardware. Official FP4 checkpoints of DeepSeek-R1-class models are already standard for Blackwell deployments. W4A8 (INT4 weights + FP8 activations) is the Hopper-era combo bridge.</p>
+    </div>
+    <p>Selection by GPU generation: <strong>Ampere</strong> (A100/A10) → INT8 SmoothQuant / INT4-AWQ; <strong>Hopper</strong> (H100/H200) → FP8 by default, W4A8 for the ambitious; <strong>Blackwell</strong> (B200/GB200) → NVFP4. Stack KV-cache FP8 at every rung. The difference vs vLLM isn't the format list (they overlap heavily) but <strong>the lag on new formats</strong> — Blackwell features mature in TRT-LLM first; open engines typically catch up a quarter or two later.</p>
+
+    <h2 id="c4-3"><span class="hnum">4.3</span>Speculative decoding and the rest</h2>
+    <p>Theory: <a class="xguide" href="vllm-en.html" data-guide="vllm" data-hash="#c4-1">vLLM §4.1</a>. TRT-LLM's menu differences:</p>
+    <ul>
+      <li><strong>The fullest drafter lineup</strong>: independent draft models (the route vLLM V1 dropped, kept here), EAGLE-3, Medusa, lookahead decoding, and <strong>ReDrafter</strong> (Apple's RNN draft-head scheme; TRT-LLM is its main production home).</li>
+      <li><strong>Chemistry with compilation</strong>: on the engine flow, draft and verification shapes are known ahead — tactics tune specifically for the "verify k tokens at once" batch shape, making speculation's "nearly free verification" closer to literal.</li>
+      <li><strong>The rest of the list</strong>: multi-LoRA, structured output (guided decoding via xgrammar), KV-cache offloading (GPU→CPU tiers, the HiCache/LMCache idea) — feature surfaces keep converging across the three engines; judge by maturity and docs.</li>
+    </ul>
+
+    <div class="notes" data-notes="c4">
+      <p class="cl-title">Chapter 4 · My notes</p>
+      <textarea placeholder="Your takeaways, questions, experiment data… auto-saved in this browser; export everything as Markdown from the sidebar."></textarea>
+    </div>
+
+    <div class="checklist" data-stage="c4">
+      <p class="cl-title">Chapter 4 · Checklist</p>
+      <label class="check-item"><input type="checkbox"><span>Can place ModelOpt in the ecosystem and state the "unified upstream, competing downstream" pattern</span></label>
+      <label class="check-item"><input type="checkbox"><span>Can explain NVFP4's microscaling and why it beats INT4</span></label>
+      <label class="check-item"><input type="checkbox"><span>Can pick quantization for Ampere / Hopper / Blackwell</span></label>
+      <label class="check-item"><input type="checkbox"><span>Can name the two speculative-menu differences vs vLLM (draft models, ReDrafter)</span></label>
+      <label class="check-item"><input type="checkbox"><span>Quantized a small model with ModelOpt and verified it loads in any engine</span></label>
+    </div>
+
+    <div class="pager">
+      <button data-goto="c3"><small>← 0x03</small>Ch. 3 · Compile &amp; Runtime</button>
+      <button class="next" data-goto="c5"><small>0x05 →</small>Ch. 5 · Deploy &amp; Source Map</button>
+    </div>
+  </div>
+</section>

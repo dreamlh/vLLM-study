@@ -1,0 +1,110 @@
+<!-- ================================================================
+     0x02 第 2 章 · 上手与两条流程
+================================================================ -->
+<section class="stage" id="c2">
+  <header class="stage-head">
+    <div class="wrap">
+      <p class="eyebrow">Chapter 2 · 0x02 · Hands On</p>
+      <h1>上手与两条流程：LLM API 到 trtllm-serve</h1>
+      <div class="stage-meta">
+        <span>建议时长 <b>3~5 天</b></span>
+        <span>产出 <b>两条流程各跑通一次并对比冷启动/吞吐</b></span>
+      </div>
+    </div>
+  </header>
+
+  <div class="wrap">
+    <div class="toc">
+      <p class="toc-title">本章内容</p>
+      <ol>
+        <li><a href="#c2-1"><span class="tno">2.1</span>安装与 LLM API</a></li>
+        <li><a href="#c2-2"><span class="tno">2.2</span>两条流程：PyTorch 后端 vs TRT engine</a></li>
+        <li><a href="#c2-3"><span class="tno">2.3</span>关键参数与 trtllm-bench</a></li>
+      </ol>
+    </div>
+
+    <p class="lead">上手体验已与 vLLM 高度接近：pip 装包、几行 Python、一个 OpenAI 兼容 server。差异藏在水面下——你选择的是<strong>哪条执行流程</strong>。本章把两条流程各跑一遍，建立「什么时候值得走编译那条路」的手感。</p>
+
+    <h2 id="c2-1"><span class="hnum">2.1</span>安装与 LLM API</h2>
+    <p class="code-cap">shell · 两种安装方式（NGC 容器最省心，CUDA 依赖全打包）</p>
+    <pre class="code"><code><span class="cm"># 方式 A：pip（需本机 CUDA 环境匹配）</span>
+pip install tensorrt-llm
+
+<span class="cm"># 方式 B：NGC 容器（推荐）</span>
+docker run --gpus all --ipc=host -it nvcr.io/nvidia/tensorrt-llm/release</code></pre>
+    <p class="code-cap">python · LLM API——与 vLLM 的 LLM 类几乎同构</p>
+    <pre class="code"><code><span class="kw">from</span> tensorrt_llm <span class="kw">import</span> LLM, SamplingParams
+
+<span class="cm"># 默认走 PyTorch 后端：无需构建 engine，直接加载 HF checkpoint</span>
+llm = LLM(model=<span class="st">"Qwen/Qwen2.5-7B-Instruct"</span>)
+
+outs = llm.generate([<span class="st">"用一句话解释 tactic 调优"</span>],
+                    SamplingParams(max_tokens=<span class="st">128</span>))
+print(outs[0].outputs[0].text)</code></pre>
+    <p class="code-cap">shell · OpenAI 兼容 server</p>
+    <pre class="code"><code>trtllm-serve Qwen/Qwen2.5-7B-Instruct --port <span class="st">8000</span>
+<span class="cm"># 客户端代码与 vLLM/SGLang 完全一致（base_url 指过来即可）</span></code></pre>
+    <p>三大引擎的入口 API 已收敛到几乎无差别——这正是第 1 章「互相靠拢」的用户侧体现。差异要到启动日志里找：TRT-LLM 会打印 kernel 库加载、CUDA Graph 捕获与（engine 流程下的）构建/反序列化耗时。</p>
+
+    <h2 id="c2-2"><span class="hnum">2.2</span>两条流程：PyTorch 后端 vs TRT engine</h2>
+    <div class="table-scroll">
+      <table>
+        <thead><tr><th></th><th>PyTorch 后端（默认）</th><th>TRT engine 流程（传统）</th></tr></thead>
+        <tbody>
+          <tr><td>模型来源</td><td>HF checkpoint 直接加载</td><td>先 <code>trtllm-build</code> 构建 engine（分钟~小时）</td></tr>
+          <tr><td>性能来源</td><td>手写 kernel 以 custom op 组装 + CUDA Graph（可选 torch.compile）</td><td>整图优化 + 逐形状 tactic 调优（第 3 章）</td></tr>
+          <tr><td>灵活性</td><td>新模型/新特性适配快，动态性好</td><td>绑定 GPU 型号与构建配置，改动即重编</td></tr>
+          <tr><td>冷启动</td><td>秒~分钟级</td><td>构建一次多次复用；首次代价高</td></tr>
+          <tr><td>适用</td><td>绝大多数场景的默认选择</td><td>模型极稳定、规模极大、榨最后几个百分点</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p class="code-cap">shell · engine 流程长这样（体验一次即可，感受「编译」的重量）</p>
+    <pre class="code"><code><span class="cm"># 1. 转换 checkpoint 并构建 engine（在目标 GPU 上进行！tactic 是逐卡实测的）</span>
+trtllm-build --checkpoint_dir ./qwen_ckpt --output_dir ./engine \
+  --max_batch_size <span class="st">64</span> --max_input_len <span class="st">4096</span> --max_seq_len <span class="st">8192</span>
+
+<span class="cm"># 2. 用 engine 启动（构建参数即运行上限：超出 max_* 的请求直接拒绝）</span>
+trtllm-serve ./engine --port <span class="st">8000</span></code></pre>
+    <p>注意 engine 流程把 vLLM 里的「运行时参数」变成了「<strong>构建时上限</strong>」——<code>max_batch_size / max_input_len</code> 在构建时冻结，运行时只能小于等于。这是编译哲学的直接体现：<strong>形状范围越窄，tactic 选得越准，但灵活性也随之交出</strong>。</p>
+
+    <h2 id="c2-3"><span class="hnum">2.3</span>关键参数与 trtllm-bench</h2>
+    <div class="table-scroll">
+      <table>
+        <thead><tr><th>参数/概念</th><th>作用</th><th>vLLM 对应</th></tr></thead>
+        <tbody>
+          <tr><td><code>--kv_cache_free_gpu_memory_fraction</code></td><td>KV cache 占剩余显存的比例</td><td>≈ <code>--gpu-memory-utilization</code></td></tr>
+          <tr><td><code>--max_batch_size / --max_num_tokens</code></td><td>并发与每步 token 预算（engine 流程下是构建期上限）</td><td>≈ <code>--max-num-seqs</code> / <code>--max-num-batched-tokens</code></td></tr>
+          <tr><td>chunked context</td><td>长 prompt 分块（默认开启）</td><td>= chunked prefill（<a class="xguide" href="vllm.html" data-guide="vllm" data-hash="#c3-5">vLLM §3.5</a>）</td></tr>
+          <tr><td>KV cache reuse</td><td>前缀复用（块哈希方案）</td><td>= prefix caching（<a class="xguide" href="vllm.html" data-guide="vllm" data-hash="#c3-6">vLLM §3.6</a>）</td></tr>
+          <tr><td><code>--tp_size / --pp_size / --ep_size</code></td><td>张量/流水线/专家并行</td><td>同名概念（<a class="xguide" href="vllm.html" data-guide="vllm" data-hash="#c6-2">vLLM §6.2</a>）</td></tr>
+          <tr><td>scheduler policy</td><td>capacity 调度器的守护策略（GUARANTEED_NO_EVICT / MAX_UTILIZATION）</td><td>≈ 抢占策略的保守/激进选择</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p class="code-cap">shell · trtllm-bench——官方压测三件套（结构同 vllm bench）</p>
+    <pre class="code"><code>trtllm-bench --model Qwen/Qwen2.5-7B-Instruct throughput \
+  --dataset ./dataset.jsonl
+<span class="cm"># 另有 latency 模式与 build 模式（扫构建配置找最优 engine）</span></code></pre>
+    <p>动手实验建议：同一模型同一卡，① PyTorch 后端 vs engine 流程各压一次吞吐（预期：engine 略优但差距不大，构建耗时差距巨大）；② engine 流程把 <code>--max_num_tokens</code> 收窄一半再构建，看吞吐变化——体会「形状范围换性能」。压测指标体系与 <a class="xguide" href="vllm.html" data-guide="vllm" data-hash="#c2-5">vLLM §2.5</a> 通用。</p>
+
+    <div class="notes" data-notes="c2">
+      <p class="cl-title">第 2 章 · 我的笔记</p>
+      <textarea placeholder="记下你的理解、疑问、实验数据……内容自动保存在本机浏览器，可在左侧「导出笔记」一键导出为 Markdown。"></textarea>
+    </div>
+
+    <div class="checklist" data-stage="c2">
+      <p class="cl-title">第 2 章 · 完成清单</p>
+      <label class="check-item"><input type="checkbox"><span>用 LLM API 跑通一次生成，trtllm-serve 跑通 OpenAI 调用</span></label>
+      <label class="check-item"><input type="checkbox"><span>完整走一遍 trtllm-build → 部署，记录构建耗时</span></label>
+      <label class="check-item"><input type="checkbox"><span>能解释「构建时上限 vs 运行时参数」的区别与由来</span></label>
+      <label class="check-item"><input type="checkbox"><span>完成两条流程的吞吐对比压测</span></label>
+      <label class="check-item"><input type="checkbox"><span>能把 5 个 TRT-LLM 参数映射到 vLLM 对应物</span></label>
+    </div>
+
+    <div class="pager">
+      <button data-goto="c1"><small>← 0x01</small>第 1 章 · 编译哲学与生态</button>
+      <button class="next" data-goto="c3"><small>0x03 →</small>第 3 章 · 编译与运行时</button>
+    </div>
+  </div>
+</section>

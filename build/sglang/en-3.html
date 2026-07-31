@@ -1,0 +1,132 @@
+<!-- ================================================================
+     0x03 Chapter 3 · Scheduling & Execution
+================================================================ -->
+<section class="stage" id="c3">
+  <header class="stage-head">
+    <div class="wrap">
+      <p class="eyebrow">Chapter 3 · 0x03 · Scheduling &amp; Execution</p>
+      <h1>Scheduling &amp; execution: overlap, chunking, jump-forward</h1>
+      <div class="stage-meta">
+        <span>Suggested time <b>1 week</b></span>
+        <span>Outcome <b>draw the overlap timeline; explain where jump-forward's gain comes from</b></span>
+      </div>
+    </div>
+  </header>
+
+  <div class="wrap">
+    <div class="toc">
+      <p class="toc-title">In this chapter</p>
+      <ol>
+        <li><a href="#c3-1"><span class="tno">3.1</span>The overlap scheduler: hiding the CPU in the GPU's shadow</a></li>
+        <li><a href="#c3-2"><span class="tno">3.2</span>Batching and chunking: familiar recipe, SGLang seasoning</a></li>
+        <li><a href="#c3-3"><span class="tno">3.3</span>Jump-forward: structured output that skips ahead</a></li>
+        <li><a href="#c3-4"><span class="tno">3.4</span>The execution layer: FlashInfer, CUDA Graphs, torch.compile</a></li>
+      </ol>
+    </div>
+
+    <p class="lead">This chapter covers SGLang's execution-side trio: the <strong>overlap scheduler</strong> that hides scheduling cost behind GPU execution, a batching system that shares vLLM's genes with different knobs, and the structured-output signature — <strong>compressed FSMs with jump-forward</strong>.</p>
+
+    <h2 id="c3-1"><span class="hnum">3.1</span>The overlap scheduler: hiding the CPU in the GPU's shadow</h2>
+    <p>The vLLM guide's <a class="xguide" href="vllm-en.html" data-guide="vllm" data-hash="#c3-4">§3.4 deep dive</a> covered it: scheduling is CPU work, hundreds of microseconds per step, and run serially it becomes an inter-step gap. SGLang was the first to make the cure <strong>default and total</strong> (v0.4's "zero-overhead batch scheduler"): the scheduling thread <strong>runs one batch ahead of the GPU, permanently</strong> — while the GPU executes batch N, the CPU has already finished batch N+1's assembly, radix matching, metadata and tensor prep; the moment the GPU stops, the next batch is ready to swallow.</p>
+    <div class="fig">
+      <svg viewBox="0 0 680 250" role="img" aria-label="Naive vs overlap scheduling timelines">
+        <text x="10" y="18" class="svg-label">Naive serial: the GPU waits for the CPU between steps</text>
+        <text x="10" y="46" class="svg-small">CPU</text>
+        <rect x="50" y="34" width="70" height="18" rx="4" fill="var(--teal)" opacity=".8"/>
+        <rect x="230" y="34" width="70" height="18" rx="4" fill="var(--teal)" opacity=".8"/>
+        <rect x="410" y="34" width="70" height="18" rx="4" fill="var(--teal)" opacity=".8"/>
+        <text x="10" y="76" class="svg-small">GPU</text>
+        <rect x="120" y="64" width="110" height="18" rx="4" fill="var(--gold)" opacity=".85"/>
+        <rect x="300" y="64" width="110" height="18" rx="4" fill="var(--gold)" opacity=".85"/>
+        <rect x="480" y="64" width="110" height="18" rx="4" fill="var(--gold)" opacity=".85"/>
+        <text x="126" y="77" class="svg-small" fill="#1A1205">batch N</text>
+        <text x="306" y="77" class="svg-small" fill="#1A1205">batch N+1</text>
+        <text x="486" y="77" class="svg-small" fill="#1A1205">batch N+2</text>
+        <text x="238" y="100" class="svg-small" fill="var(--red)">↑ gap = CPU scheduling + prep time</text>
+
+        <text x="10" y="140" class="svg-label">Overlap: the CPU stays one batch ahead; the GPU never gaps</text>
+        <text x="10" y="168" class="svg-small">CPU</text>
+        <rect x="50" y="156" width="70" height="18" rx="4" fill="var(--teal)" opacity=".8"/>
+        <rect x="130" y="156" width="70" height="18" rx="4" fill="var(--teal)" opacity=".8"/>
+        <rect x="245" y="156" width="70" height="18" rx="4" fill="var(--teal)" opacity=".8"/>
+        <rect x="360" y="156" width="70" height="18" rx="4" fill="var(--teal)" opacity=".8"/>
+        <text x="54" y="169" class="svg-small" fill="#fff">sched N</text>
+        <text x="134" y="169" class="svg-small" fill="#fff">sched N+1</text>
+        <text x="249" y="169" class="svg-small" fill="#fff">sched N+2</text>
+        <text x="364" y="169" class="svg-small" fill="#fff">sched N+3</text>
+        <text x="10" y="198" class="svg-small">GPU</text>
+        <rect x="130" y="186" width="112" height="18" rx="4" fill="var(--gold)" opacity=".85"/>
+        <rect x="244" y="186" width="112" height="18" rx="4" fill="var(--gold)" opacity=".85"/>
+        <rect x="358" y="186" width="112" height="18" rx="4" fill="var(--gold)" opacity=".85"/>
+        <rect x="472" y="186" width="112" height="18" rx="4" fill="var(--gold)" opacity=".85"/>
+        <text x="136" y="199" class="svg-small" fill="#1A1205">batch N</text>
+        <text x="250" y="199" class="svg-small" fill="#1A1205">batch N+1</text>
+        <text x="364" y="199" class="svg-small" fill="#1A1205">batch N+2</text>
+        <text x="478" y="199" class="svg-small" fill="#1A1205">batch N+3</text>
+        <text x="10" y="234" class="svg-small">· Cost: CPU decides before results exist → async backfill; spec/constrained decoding get trickier</text>
+      </svg>
+      <p class="fig-cap"><b>Overlap isn't free.</b> Assembling ahead means the CPU can't see batch N's sampled results — completion checks, radix-tree inserts, and constrained-decoding state advances all need careful asynchronous handling. The "one step ahead + async backfill" details live in <code>scheduler.py</code>'s overlap event loop (Chapter 5). vLLM V1 later built the same idea into its engine (async scheduling) — engineering history's usual pattern: <strong>good designs get adopted by rivals; whoever ships first sets the standard</strong>.</p>
+    </div>
+
+    <h2 id="c3-2"><span class="hnum">3.2</span>Batching and chunking: familiar recipe, SGLang seasoning</h2>
+    <p>Continuous batching, chunked prefill, preemption-and-recompute — the mechanisms are those of <a class="xguide" href="vllm-en.html" data-guide="vllm" data-hash="#c3-3">vLLM guide chapter 3</a>, not re-taught here. Three seasonings worth remembering:</p>
+    <ul>
+      <li><strong>The batching unit is ScheduleBatch</strong>: prefill batches and decode batches remain conceptually separate (prefill batches can carry decodes, governed by <code>--chunked-prefill-size</code>), unlike vLLM V1's total unification — but the effect is equivalent: smooth ITL, compute and bandwidth co-fed.</li>
+      <li><strong>Match on admission</strong>: a new request walks the radix tree the moment it joins the waiting queue (fixing its LPM rank), not at scheduling time — the match also determines "how much is left to compute". Cache and scheduler deeply coupled is SGLang's house style.</li>
+      <li><strong>Memory estimation has a conservativeness dial</strong>: the evictable cache makes "how many more requests fit" elastic; <code>--schedule-conservativeness</code> sets how aggressive the estimate is — aggressive means higher concurrency but more preemption. When throughput stalls or <code>KV cache pool is full</code> warnings appear, reach for this dial first.</li>
+    </ul>
+
+    <h2 id="c3-3"><span class="hnum">3.3</span>Jump-forward: structured output that skips ahead</h2>
+    <p>vLLM's structured output (<a class="xguide" href="vllm-en.html" data-guide="vllm" data-hash="#c2-3">§2.3.2</a>) uses a bitmask to <strong>forbid</strong> illegal tokens — but still runs a full forward pass per token. The SGLang team asked one more question: if the grammar automaton knows "the next span has exactly one legal continuation" (like JSON's <code>", "age": </code>), <strong>why make the model guess tokens that are already decided?</strong> The answer is jump-forward: compile the regex/schema into a <strong>compressed FSM</strong> (merging branch-free state chains into single edges); whenever decoding reaches a single-successor edge, <strong>append the whole span to the sequence and skip the forward pass</strong>; only positions needing genuine decisions (values, numbers, free text) generate token by token.</p>
+
+    <div class="demo">
+      <div class="demo-head">
+        <span class="demo-title">Animation · Generating JSON: token-by-token vs jump-forward</span>
+        <div class="demo-controls">
+          <button class="btn primary" data-anim="jumpf">Play</button>
+        </div>
+      </div>
+      <p class="demo-sub">Target output: <code>{"name": "Ming", "age": 18}</code>. Gray cells = characters dictated by the grammar (the FSM writes the whole span at once, zero forward passes); teal cells = content the model actually decides (one forward pass each). The counters compare the two strategies.</p>
+      <div id="anim-jumpf"></div>
+      <div class="legend">
+        <span><i style="background:var(--line)"></i>FSM jump-write (0 forward passes)</span>
+        <span><i style="background:var(--teal)"></i>model-generated (1 forward pass per cell)</span>
+      </div>
+    </div>
+
+    <p>The payoff is immediate: the more "skeleton-heavy, flesh-light" the JSON, the more gets skipped — 1.5~3× generation speedups are routine on template-heavy workloads, with <strong>100% format validity by construction</strong>. One subtlety rewards a closer look:</p>
+    <details class="deep">
+      <summary>Deep dive: does skipping change the distribution? The tokenizer-boundary trap</summary>
+      <div class="deep-body">
+        <p>Two details keep jump-forward honest: ① <strong>distribution</strong> — the skipped tokens had exactly one legal choice anyway (all others would be masked to zero probability), so skipping changes nothing; the argument parallels speculative decoding's losslessness. ② <strong>tokenizer boundaries</strong> — splicing a raw string into the token sequence can produce a different tokenization than the model would naturally emit (e.g. <code>": "</code> merging with the next character into another token). The implementation must do <strong>retokenization alignment</strong>: after a jump, back off a few tail characters and re-tokenize so subsequent generation sees boundaries matching the model's training distribution — skip this and quality silently degrades. These "obvious-looking, detail-fatal" points are exactly why the <code>constrained/</code> directory is fun to read. Modern backends (xgrammar et al.) have since abstracted compressed-FSM + jump-forward into shared libraries that vLLM can use too — once again, the first mover defined the standard.</p>
+      </div>
+    </details>
+
+    <h2 id="c3-4"><span class="hnum">3.4</span>The execution layer: FlashInfer, CUDA Graphs, torch.compile</h2>
+    <ul>
+      <li><strong>Deep FlashInfer binding</strong>: SGLang and FlashInfer (the serving-specialized attention kernel library, <a class="xguide" href="vllm-en.html" data-guide="vllm" data-hash="#c4-3">vLLM guide §4.3.2</a>) grew up together; it's the default backend, and kernels for grouped decode or speculative verification often debut here. The <code>sgl-kernel</code> package holds in-house kernels (including Blackwell support).</li>
+      <li><strong>CUDA Graphs</strong>: decode batches replay pre-captured graphs by size bucket, same theory as <a class="xguide" href="vllm-en.html" data-guide="vllm" data-hash="#c4-4">vLLM §4.4</a>; ablate with <code>--disable-cuda-graph</code>.</li>
+      <li><strong>torch.compile is opt-in</strong>: <code>--enable-torch-compile</code> gives notable decode gains on small/mid models; for large models, compile time vs payoff is a judgment call — unlike vLLM's default-on stance, SGLang leaves the choice to the operator.</li>
+      <li><strong>Speculative decoding</strong>: the EAGLE family is the headline act (the team also open-sourced SpecForge for training draft heads); enable with <code>--speculative-algorithm EAGLE3</code>. Theory and applicability: <a class="xguide" href="vllm-en.html" data-guide="vllm" data-hash="#c4-1">vLLM §4.1</a> — every conclusion transfers.</li>
+    </ul>
+
+    <div class="notes" data-notes="c3">
+      <p class="cl-title">Chapter 3 · My notes</p>
+      <textarea placeholder="Your takeaways, questions, experiment data… auto-saved in this browser; export everything as Markdown from the sidebar."></textarea>
+    </div>
+
+    <div class="checklist" data-stage="c3">
+      <p class="cl-title">Chapter 3 · Checklist</p>
+      <label class="check-item"><input type="checkbox"><span>Can draw naive vs overlap CPU/GPU timelines and state overlap's cost</span></label>
+      <label class="check-item"><input type="checkbox"><span>Can name the three seasonings of SGLang batching vs vLLM's</span></label>
+      <label class="check-item"><input type="checkbox"><span>Can explain compressed FSMs and why jump-forward preserves the distribution</span></label>
+      <label class="check-item"><input type="checkbox"><span>Can describe the trap retokenization alignment exists to fix</span></label>
+      <label class="check-item"><input type="checkbox"><span>Ran a --disable-cuda-graph or torch-compile ablation</span></label>
+    </div>
+
+    <div class="pager">
+      <button data-goto="c2"><small>← 0x02</small>Ch. 2 · RadixAttention</button>
+      <button class="next" data-goto="c4"><small>0x04 →</small>Ch. 4 · The Frontend DSL</button>
+    </div>
+  </div>
+</section>

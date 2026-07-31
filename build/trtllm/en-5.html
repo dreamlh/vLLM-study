@@ -1,0 +1,137 @@
+<!-- ================================================================
+     0x05 Chapter 5 · Deploy & Source Map
+================================================================ -->
+<section class="stage" id="c5">
+  <header class="stage-head">
+    <div class="wrap">
+      <p class="eyebrow">Chapter 5 · 0x05 · Deploy &amp; Source</p>
+      <h1>Deploy &amp; source map: three shapes and half C++</h1>
+      <div class="stage-meta">
+        <span>Suggested time <b>ongoing</b></span>
+        <span>Outcome <b>match deployment shape to scale; set a sane reading boundary</b></span>
+      </div>
+    </div>
+  </header>
+
+  <div class="wrap">
+    <div class="toc">
+      <p class="toc-title">In this chapter</p>
+      <ol>
+        <li><a href="#c5-1"><span class="tno">5.1</span>Three deployment shapes and multi-node</a></li>
+        <li><a href="#c5-2"><span class="tno">5.2</span>Source map and reading strategy</a></li>
+        <li><a href="#c5-3"><span class="tno">5.3</span>License, community, staying current</a></li>
+      </ol>
+    </div>
+
+    <p class="lead">TRT-LLM's deployment story is organized by scale: trtllm-serve for single instances, Triton Server for enterprise multi-model fleets, Dynamo for datacenter-grade PD disaggregation. The source is a Python/C++ hybrid — decide <strong>how deep you'll read</strong> before you start.</p>
+
+    <h2 id="c5-1"><span class="hnum">5.1</span>Three deployment shapes and multi-node</h2>
+    <div class="table-scroll">
+      <table>
+        <thead><tr><th>Shape</th><th>Position</th><th>When</th></tr></thead>
+        <tbody>
+          <tr><td><code>trtllm-serve</code></td><td>OpenAI-compatible server; peer of vllm serve</td><td>single instance / small-mid scale; first choice for learning</td></tr>
+          <tr><td>Triton Inference Server<br>(tensorrtllm_backend)</td><td>multi-framework model gateway: LLMs alongside vision/recsys models, dynamic batching, model orchestration</td><td>an existing Triton estate, or LLMs as one of many models</td></tr>
+          <tr><td><a class="ref" href="https://github.com/ai-dynamo/dynamo">NVIDIA Dynamo</a></td><td>datacenter-scale distributed inference framework (Rust/Python): PD disaggregation, KV-aware routing, cross-node orchestration — NVIDIA's llm-d</td><td>large multi-node fleets, PD needs; engine-pluggable (runs vLLM/SGLang too!)</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p><strong>Multi-GPU multi-node (MGMN)</strong>: TP/PP/EP concepts and the communication bills are <a class="xguide" href="vllm-en.html" data-guide="vllm" data-hash="#c6-2">vLLM §6.2</a>; TRT-LLM launches processes with MPI (<code>mpirun/srun</code>), and wide-EP on GB200 NVL72-class 72-GPU NVLink domains is its home turf — reference implementations for NVIDIA's own hardware always appear here first. PD disaggregation is orchestrated by Dynamo (KV transfer over NIXL — the same substrate as vLLM/SGLang; <a class="xguide" href="vllm-en.html" data-guide="vllm" data-hash="#c6-3">§6.3</a> knowledge carries over wholesale).</p>
+    <details class="deep">
+      <summary>Deep dive: Dynamo deserves its own two paragraphs</summary>
+      <div class="deep-body">
+        <p>Dynamo (2025) is NVIDIA's answer to the orchestration layer: a Rust data plane (low-overhead routing, KV-aware scheduling) plus a Python control plane, with PD disaggregation, KV-cache offload management (NIXL/object-storage tiers), and SLO-driven dynamic P:D ratios built in. Two defining positions: ① <strong>engine-agnostic</strong> — the backend can be TRT-LLM, vLLM, or SGLang (NVIDIA wants to win the orchestration layer and the hardware, not bet on one engine); ② it forms the orchestration duopoly with llm-d (K8s-native, vLLM-community-led). The study value: its architecture docs read as the complete problem list of "cluster-level KV management" — the floor above single-node engines.</p>
+      </div>
+    </details>
+
+    <h2 id="c5-2"><span class="hnum">5.2</span>Source map and reading strategy</h2>
+    <div class="table-scroll">
+      <table>
+        <thead><tr><th>Path</th><th>Contents</th><th>Lang</th><th>Advice</th></tr></thead>
+        <tbody>
+          <tr><td><code>tensorrt_llm/llmapi/</code></td><td>the high-level LLM API entry</td><td>Python</td><td>★★★ enter here</td></tr>
+          <tr><td><code>tensorrt_llm/_torch/</code></td><td>the PyTorch backend: models, executor, attention hookup</td><td>Python</td><td>★★★ today's mainline</td></tr>
+          <tr><td><code>tensorrt_llm/builder.py</code> etc.</td><td>the classic flow's graph definition and build</td><td>Python</td><td>★☆☆ concepts suffice</td></tr>
+          <tr><td><code>cpp/tensorrt_llm/batch_manager/</code></td><td>in-flight batching, capacity scheduling, KV management</td><td>C++</td><td>★★☆ the scheduling core</td></tr>
+          <tr><td><code>cpp/tensorrt_llm/kernels/</code></td><td>the full hand-written kernel arsenal</td><td>CUDA</td><td>optional · kernel work only</td></tr>
+          <tr><td><code>examples/</code></td><td>per-model build/run examples</td><td>Python</td><td>★★☆ consult while doing</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p><strong>Reading strategy (where it differs from vLLM/SGLang)</strong>: this is a Python shell around a C++ core — "follow one request to the bottom" ping-pongs across the language boundary. The pragmatic layering: ① <strong>read the Python layer through</strong> (llmapi → the _torch executor) — enough for architecture understanding and app-level contributions; ② read C++'s batch_manager <strong>with vLLM's scheduler as your mental map</strong> — the concepts correspond one to one (<a class="xguide" href="vllm-en.html" data-guide="vllm" data-hash="#c5-4">vLLM §5.4</a>'s pseudocode still navigates); ③ descend into kernels only for performance work. Expecting an SGLang-style two-week full read is unrealistic — <strong>choosing your reading boundary is this codebase's first decision</strong>.</p>
+
+    <h2 id="c5-3"><span class="hnum">5.3</span>License, community, staying current</h2>
+    <ul>
+      <li><strong>License structure</strong>: TRT-LLM itself is Apache 2.0 but depends on the <strong>closed-source TensorRT binary</strong>, with some kernels shipped as precompiled cubins — "open source, not fully open"; fine commercially, deep customization stops at the closed edges.</li>
+      <li><strong>Community shape</strong>: NVIDIA-driven; the roadmap isn't co-governed in public like vLLM/SGLang's; issue responses are high-quality but big external changes face a higher bar. Calibrate it as "a commercial product with readable source".</li>
+      <li><strong>Staying current</strong>: <a class="ref" href="https://nvidia.github.io/TensorRT-LLM/">official docs</a> + <a class="ref" href="https://github.com/NVIDIA/TensorRT-LLM/releases">release notes</a> + NVIDIA's technical blog (new-hardware performance whitepapers land there first); versioning is now 1.x with monthly NGC containers.</li>
+    </ul>
+
+    <div class="notes" data-notes="c5">
+      <p class="cl-title">Chapter 5 · My notes</p>
+      <textarea placeholder="Your takeaways, questions, experiment data… auto-saved in this browser; export everything as Markdown from the sidebar."></textarea>
+    </div>
+
+    <div class="checklist" data-stage="c5">
+      <p class="cl-title">Chapter 5 · Checklist</p>
+      <label class="check-item"><input type="checkbox"><span>Can assign a deployment shape to three scale scenarios, with reasons</span></label>
+      <label class="check-item"><input type="checkbox"><span>Can state Dynamo's position and its rivalry with llm-d</span></label>
+      <label class="check-item"><input type="checkbox"><span>Read the llmapi → _torch Python mainline through</span></label>
+      <label class="check-item"><input type="checkbox"><span>Read batch_manager's core loop against the vLLM scheduler mental model</span></label>
+      <label class="check-item"><input type="checkbox"><span>Can explain the license structure and community shape in practical terms</span></label>
+    </div>
+
+    <div class="pager">
+      <button data-goto="c4"><small>← 0x04</small>Ch. 4 · Quantization at the Limit</button>
+      <button class="next" data-goto="s-refs"><small>0x06 →</small>Appendix · References</button>
+    </div>
+  </div>
+</section>
+
+<!-- ================================================================
+     0x06 Appendix · References
+================================================================ -->
+<section class="stage" id="s-refs">
+  <header class="stage-head">
+    <div class="wrap">
+      <p class="eyebrow">Appendix · 0x06 · References</p>
+      <h1>References</h1>
+      <div class="stage-meta"><span>★ count = priority · by chapter</span></div>
+    </div>
+  </header>
+
+  <div class="wrap">
+    <h2 style="border-top:none; padding-top:0">Official docs and code</h2>
+    <div class="table-scroll">
+      <table>
+        <thead><tr><th>Resource</th><th>Topic</th><th>Ch.</th><th>Priority</th></tr></thead>
+        <tbody>
+          <tr><td><a class="ref" href="https://nvidia.github.io/TensorRT-LLM/">TensorRT-LLM docs</a></td><td>the hub: LLM API, PyTorch backend, deployment pages</td><td>all</td><td>★★★</td></tr>
+          <tr><td><a class="ref" href="https://github.com/NVIDIA/TensorRT-LLM">github.com/NVIDIA/TensorRT-LLM</a></td><td>source and release notes</td><td>5</td><td>★★★</td></tr>
+          <tr><td><a class="ref" href="https://docs.nvidia.com/deeplearning/tensorrt/">TensorRT docs</a></td><td>the underlying compiler: tactic, profile, plugin origins</td><td>3</td><td>★★☆</td></tr>
+          <tr><td><a class="ref" href="https://github.com/NVIDIA/TensorRT-Model-Optimizer">Model Optimizer</a></td><td>the official quant/distill/prune toolchain</td><td>4</td><td>★★☆</td></tr>
+          <tr><td><a class="ref" href="https://github.com/ai-dynamo/dynamo">NVIDIA Dynamo</a></td><td>datacenter orchestration: PD split and KV-aware routing</td><td>5</td><td>★★☆</td></tr>
+          <tr><td><a class="ref" href="https://github.com/triton-inference-server/tensorrtllm_backend">tensorrtllm_backend</a></td><td>the Triton Server integration</td><td>5</td><td>★☆☆</td></tr>
+          <tr><td>NVIDIA technical blog</td><td>new-hardware whitepapers and best practices (search "TensorRT-LLM")</td><td>1/4</td><td>★★☆</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h2>Fundamentals shared with the other guides</h2>
+    <p>Inference physics, paged KV, continuous batching, quantization algorithms, speculative theory, parallel communication bills — see the <a class="xguide" href="vllm-en.html" data-guide="vllm">vLLM guide</a>; the other runtime-scheduling philosophy is the <a class="xguide" href="sglang-en.html" data-guide="sglang">SGLang guide</a>. Suggested loop: after this guide, reread vLLM §4.4 (CUDA Graphs and compilation) — you'll feel anew what the runtime camp borrowed from the compiler camp.</p>
+
+    <h2>Glossary</h2>
+    <p>Terms with a <span class="term" data-tip="Like this — hover (or tap) to see the explanation.">dotted underline</span> show explanations on hover; below are the terms this guide adds (shared terms live in the other guides' appendices).</p>
+    <div id="glossary"></div>
+
+    <div class="callout">
+      <p class="co-title">Staying current</p>
+      <p>TRT-LLM is in its 1.x era with monthly releases. Watch three places: breaking changes in release notes, new-hardware whitepapers on the NVIDIA blog, and Dynamo's roadmap. This guide's focus — compilation philosophy, the tactic system, the quantization ladder — is the stable part; check API names against your version's docs.</p>
+    </div>
+
+    <div class="pager">
+      <button data-goto="c5"><small>← 0x05</small>Ch. 5 · Deploy &amp; Source Map</button>
+      <button class="next" data-goto="s-home"><small>0x00 →</small>Back to Overview</button>
+    </div>
+  </div>
+</section>

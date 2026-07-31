@@ -1,0 +1,116 @@
+<!-- ================================================================
+     0x03 Chapter 3 · Compile & Runtime
+================================================================ -->
+<section class="stage" id="c3">
+  <header class="stage-head">
+    <div class="wrap">
+      <p class="eyebrow">Chapter 3 · 0x03 · Compile &amp; Runtime</p>
+      <h1>Compile &amp; runtime: races, fusion, in-flight batching</h1>
+      <div class="stage-meta">
+        <span>Suggested time <b>1 week</b></span>
+        <span>Outcome <b>explain the four build steps and how tactic tuning works</b></span>
+      </div>
+    </div>
+  </header>
+
+  <div class="wrap">
+    <div class="toc">
+      <p class="toc-title">In this chapter</p>
+      <ol>
+        <li><a href="#c3-1"><span class="tno">3.1</span>The build pipeline: model definition to engine</a></li>
+        <li><a href="#c3-2"><span class="tno">3.2</span>Tactic tuning: let the kernels race</a></li>
+        <li><a href="#c3-3"><span class="tno">3.3</span>Plugins: the graphs compilers can't draw</a></li>
+        <li><a href="#c3-4"><span class="tno">3.4</span>Runtime: in-flight batching and old friends</a></li>
+      </ol>
+    </div>
+
+    <p class="lead">This chapter opens the compiler camp's heart. Even if you live on the PyTorch backend, understanding this machinery pays twice: the engine flow remains the ceiling reference for peak performance, and tactic tuning's core idea — <strong>measurement beats heuristics</strong> — is being absorbed by every engine in one form or another.</p>
+
+    <h2 id="c3-1"><span class="hnum">3.1</span>The build pipeline: model definition to engine</h2>
+    <div class="fig">
+      <svg viewBox="0 0 680 210" role="img" aria-label="TensorRT-LLM's four-step build pipeline">
+        <rect x="10" y="40" width="140" height="70" rx="10" class="svg-box"/>
+        <text x="80" y="68" text-anchor="middle" class="svg-label" font-size="12.5">① Model def</text>
+        <text x="80" y="88" text-anchor="middle" class="svg-small">network graph + weights</text>
+        <rect x="180" y="40" width="140" height="70" rx="10" class="svg-box"/>
+        <text x="250" y="62" text-anchor="middle" class="svg-label" font-size="12.5">② Graph opt</text>
+        <text x="250" y="82" text-anchor="middle" class="svg-small">fusion · const folding</text>
+        <text x="250" y="97" text-anchor="middle" class="svg-small">memory planning</text>
+        <rect x="350" y="40" width="140" height="70" rx="10" fill="var(--gold)" opacity=".85"/>
+        <text x="420" y="62" text-anchor="middle" class="svg-label" fill="#1A1205" font-size="12.5">③ Tactic tuning</text>
+        <text x="420" y="82" text-anchor="middle" class="svg-small" fill="#1A1205">per op, per shape</text>
+        <text x="420" y="97" text-anchor="middle" class="svg-small" fill="#1A1205">measured on target GPU</text>
+        <rect x="520" y="40" width="140" height="70" rx="10" class="svg-box"/>
+        <text x="590" y="62" text-anchor="middle" class="svg-label" font-size="12.5">④ Serialize</text>
+        <text x="590" y="82" text-anchor="middle" class="svg-small">plan + weights</text>
+        <text x="590" y="97" text-anchor="middle" class="svg-small">bound to GPU model</text>
+        <path class="svg-arrow" d="M152 75 L 176 75"/><polygon points="176,71 184,75 176,79" fill="var(--muted)"/>
+        <path class="svg-arrow" d="M322 75 L 346 75"/><polygon points="346,71 354,75 346,79" fill="var(--muted)"/>
+        <path class="svg-arrow" d="M492 75 L 516 75"/><polygon points="516,71 524,75 516,79" fill="var(--muted)"/>
+        <text x="10" y="146" class="svg-small">· Fusion: LayerNorm+GEMM+bias+act → one kernel; intermediates never touch HBM</text>
+        <text x="10" y="168" class="svg-small">· Layout planning: whole-graph visibility → global layout and buffer reuse</text>
+        <text x="10" y="190" class="svg-small">· The engine IS the plan: kernels, params, offsets frozen — zero decisions, zero flexibility</text>
+      </svg>
+      <p class="fig-cap"><b>Why you must build on the target GPU:</b> step ③'s measurements depend on the exact silicon (SM count, bandwidth, cache sizes); A100's champion may lose on H100 — hence engines don't port across models. It's also the root of "build config = ceiling": tactics are tuned per declared <code>max_*</code> shape buckets.</p>
+    </div>
+
+    <h2 id="c3-2"><span class="hnum">3.2</span>Tactic tuning: let the kernels race</h2>
+    <p>One GEMM has dozens of implementations on a GPU: generic cuBLAS, CUTLASS in assorted tile/stage configs, shape-specialized kernels. Heuristic choice (expert rules) routinely misses by 10~30%; TensorRT's answer is blunt — <strong>race them all, let the stopwatch talk</strong>:</p>
+
+    <div class="demo">
+      <div class="demo-head">
+        <span class="demo-title">Animation · A tactic race for one GEMM shape</span>
+        <div class="demo-controls">
+          <button class="btn primary" data-anim="tactic">Play</button>
+        </div>
+      </div>
+      <p class="demo-sub">At build time the compiler times each candidate kernel for the GEMM shape [batch=64, 4096×4096] (shorter bar = faster). When all have run, the champion (gold) is written into the engine — the runtime never chooses again. A different shape bucket may crown a different champion, so every bucket races separately.</p>
+      <div id="anim-tactic"></div>
+      <div class="legend">
+        <span><i style="background:var(--teal)"></i>being measured</span>
+        <span><i style="background:var(--gold)"></i>champion → into the engine</span>
+        <span><i style="background:var(--line)"></i>eliminated</span>
+      </div>
+    </div>
+
+    <details class="deep">
+      <summary>Deep dive: the race's cost and engineering details</summary>
+      <div class="deep-body">
+        <p><strong>Where build time goes</strong>: hundreds of ops × several shape buckets × dozens of candidates each × multiple timed runs for stability — multiply and you get those tens of minutes. The <strong>timing cache</strong> softens it: measured results are reused across builds of the same shapes. <strong>Buckets (optimization profiles)</strong>: dynamic shapes declare min/opt/max ranges; tuning happens at opt while guaranteeing min~max validity — the narrower the declaration, the sharper the opt point. <strong>The reconciliation with the runtime camp</strong>: vLLM's CUDA Graphs pre-capture per batch bucket and FlashInfer JIT-compiles kernels per shape — lightweight forms of "specialize ahead of time"; TRT-LLM's PyTorch backend meanwhile gives up whole-graph racing and keeps only the curated kernel library — both sides meeting in the middle (Chapter 1's thesis, confirmed at the mechanism level).</p>
+      </div>
+    </details>
+
+    <h2 id="c3-3"><span class="hnum">3.3</span>Plugins: the graphs compilers can't draw</h2>
+    <p>A compiler only optimizes ops it understands. Attention — that fused beast with online softmax — and MoE routing's data-dependent control flow are things the graph optimizer can neither express nor safely touch. TensorRT's answer is the <strong>plugin mechanism</strong>: wrap a hand-written CUDA kernel as a black-box op inside the graph, and let the compiler optimize and stitch everything around it. TRT-LLM is, at heart, <strong>a deluxe set of LLM plugins</strong>: the attention plugin (paged KV, FMHA), GEMM/quant plugins, communication plugins (AllReduce). Ironically and fittingly: <strong>the performance-critical parts all live outside the compiler</strong> — which is exactly why the PyTorch backend could "walk out with just the kernel library" and lose so little.</p>
+
+    <h2 id="c3-4"><span class="hnum">3.4</span>Runtime: in-flight batching and old friends</h2>
+    <p>On the runtime side you'll keep meeting old friends with NVIDIA accents:</p>
+    <ul>
+      <li><strong>in-flight fused batching</strong> = continuous batching (<a class="xguide" href="vllm-en.html" data-guide="vllm" data-hash="#c3-3">vLLM §3.3</a>) — independently invented in the FasterTransformer days; requests enter/exit per step;</li>
+      <li><strong>paged KV cache</strong> = paged memory (<a class="xguide" href="vllm-en.html" data-guide="vllm" data-hash="#c3-2">§3.2</a>), with KV reuse (block-hash prefix reuse) and cross-request sharing;</li>
+      <li><strong>chunked context</strong> = chunked prefill (<a class="xguide" href="vllm-en.html" data-guide="vllm" data-hash="#c3-5">§3.5</a>);</li>
+      <li><strong>capacity scheduler</strong>: two guard policies — <code>GUARANTEED_NO_EVICT</code> (conservative: admitted requests are never preempted for memory) vs <code>MAX_UTILIZATION</code> (aggressive: pack fuller, may preempt) — vLLM's preemption philosophy served as an explicit either/or;</li>
+      <li><strong>CUDA Graphs</strong>: decode replayed per bucket (<a class="xguide" href="vllm-en.html" data-guide="vllm" data-hash="#c4-4">§4.4</a>) — a main accelerator of the PyTorch backend.</li>
+    </ul>
+    <p>The scheduling and memory concepts are <strong>fully isomorphic to vLLM's</strong> — the dividend of the "vLLM first, everyone else after" route: here you only learn a glossary map and one policy toggle.</p>
+
+    <div class="notes" data-notes="c3">
+      <p class="cl-title">Chapter 3 · My notes</p>
+      <textarea placeholder="Your takeaways, questions, experiment data… auto-saved in this browser; export everything as Markdown from the sidebar."></textarea>
+    </div>
+
+    <div class="checklist" data-stage="c3">
+      <p class="cl-title">Chapter 3 · Checklist</p>
+      <label class="check-item"><input type="checkbox"><span>Can draw the four build steps and say what each does</span></label>
+      <label class="check-item"><input type="checkbox"><span>Can explain why tuning must run on the target GPU and why engines don't port</span></label>
+      <label class="check-item"><input type="checkbox"><span>Can state what the timing cache and optimization profiles each solve</span></label>
+      <label class="check-item"><input type="checkbox"><span>Can explain why plugins exist and their link to the PyTorch backend</span></label>
+      <label class="check-item"><input type="checkbox"><span>Can map in-flight batching / KV reuse / chunked context back to vLLM terms</span></label>
+    </div>
+
+    <div class="pager">
+      <button data-goto="c2"><small>← 0x02</small>Ch. 2 · Hands-on, Two Flows</button>
+      <button class="next" data-goto="c4"><small>0x04 →</small>Ch. 4 · Quantization at the Limit</button>
+    </div>
+  </div>
+</section>

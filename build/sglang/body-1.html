@@ -1,0 +1,115 @@
+<!-- ================================================================
+     0x01 第 1 章 · 定位与上手
+================================================================ -->
+<section class="stage" id="c1">
+  <header class="stage-head">
+    <div class="wrap">
+      <p class="eyebrow">Chapter 1 · 0x01 · Positioning</p>
+      <h1>定位与上手：另一位吞吐之王</h1>
+      <div class="stage-meta">
+        <span>建议时长 <b>3~5 天</b></span>
+        <span>产出 <b>跑通 server 并说清「何时选 SGLang」</b></span>
+      </div>
+    </div>
+  </header>
+
+  <div class="wrap">
+    <div class="toc">
+      <p class="toc-title">本章内容</p>
+      <ol>
+        <li><a href="#c1-1"><span class="tno">1.1</span>出身与押注：LMSYS 的三张牌</a></li>
+        <li><a href="#c1-2"><span class="tno">1.2</span>何时选 SGLang，何时不选</a></li>
+        <li><a href="#c1-3"><span class="tno">1.3</span>上手：launch_server 与两套 API</a></li>
+        <li><a href="#c1-4"><span class="tno">1.4</span>关键参数与压测</a></li>
+      </ol>
+    </div>
+
+    <p class="lead">SGLang 与 vLLM 是同一场比赛的两位选手：都做服务端高吞吐推理、都用分页 KV 与 continuous batching、benchmark 上互有胜负。值得学的不是「谁更快」（答案按月轮换），而是<strong>它在三个地方下了不同的注</strong>——这三张牌决定了它的独特价值。</p>
+
+    <h2 id="c1-1"><span class="hnum">1.1</span>出身与押注：LMSYS 的三张牌</h2>
+    <p>SGLang 出自 <strong>LMSYS</strong>（UC Berkeley 系的开源组织，Chatbot Arena、Vicuna 的缔造者），论文 <a class="ref" href="https://arxiv.org/abs/2312.07104">SGLang: Efficient Execution of Structured Language Model Programs</a>（NeurIPS 2024）。名字里的 SG = <strong>Structured Generation</strong>：它最初的问题意识不是「怎么把单条请求服务得更快」，而是「<strong>LLM 程序</strong>（多轮、分叉、带约束的调用图）怎么高效执行」。从这个问题出发，长出了三张牌：</p>
+    <ul>
+      <li><strong>RadixAttention</strong>（第 2 章）：LLM 程序天然带着大量共享前缀（few-shot 模板、多轮历史、分叉探索），于是把 KV 缓存组织成一棵<strong>基数树</strong>，任意深度、token 级粒度地复用——并让调度器「看着树」排队。</li>
+      <li><strong>压缩 FSM 与 jump-forward</strong>（第 3 章）：结构化输出里大段字符是语法注定的，何必逐 token 生成？把正则编译成压缩状态机，确定的片段整段「跳」过去。</li>
+      <li><strong>前端 DSL</strong>（第 4 章）：提供 <code>gen / select / fork</code> 原语，把多步生成写成程序交给运行时——运行时看得见整棵调用树，才能做前两张牌的全局优化。</li>
+    </ul>
+    <p>十年功力的另一半在工程侧：v0.4 起的 <strong>overlap 调度器</strong>（CPU 调度与 GPU 执行完全重叠，官方称 zero-overhead）、对 <strong>FlashInfer</strong> kernel 库的深度绑定、2025 年起对 DeepSeek 类模型「DP attention + 大规模 EP」的率先落地——xAI 用它跑 Grok，官方数据是<strong>全球 40 万+ GPU 在生产上跑 SGLang</strong>。它已从「学术项目」长成与 vLLM 并立的工业级引擎。</p>
+    <details class="deep">
+      <summary>深入：SGLang 与 vLLM 到底谁快？怎么读 benchmark</summary>
+      <div class="deep-body">
+        <p>诚实的回答：<strong>按月轮换，按场景分胜负</strong>。两个项目互相学习（SGLang 吸收了分页思想与 chunked prefill；vLLM 的 V1 重构、zero-overhead 化明显对标 SGLang 的调度器），公开 benchmark 常各自选取有利负载。读第三方对比时盯三件事：① 负载形状（共享前缀多的负载天然利好 SGLang；无前缀纯吞吐两家接近）；② 版本与参数是否对等（有没有各自调优）；③ 指标口径（吞吐 vs P99 延迟 vs goodput）。更有价值的姿势是把两家当作<strong>同一设计空间的两组解</strong>——本指南每章末尾的「vs vLLM」小结就是这个视角。</p>
+      </div>
+    </details>
+
+    <h2 id="c1-2"><span class="hnum">1.2</span>何时选 SGLang，何时不选</h2>
+    <div class="compare-grid">
+      <div class="mini-card"><div class="mc-k">选它 ✓</div><b>Agent / 多轮 / few-shot 重前缀负载</b><p>radix tree 对任意深度前缀复用 + cache-aware 调度，命中率显著高于块粒度方案。</p></div>
+      <div class="mini-card"><div class="mc-k">选它 ✓</div><b>大规模 MoE（DeepSeek 系）</b><p>DP attention + 大规模 EP 的公开最佳实践出自 SGLang 团队博客，社区跟进最快。</p></div>
+      <div class="mini-card"><div class="mc-k">选它 ✓</div><b>重结构化输出的服务</b><p>压缩 FSM + jump-forward 在 JSON 密集负载上既快又稳。</p></div>
+      <div class="mini-card"><div class="mc-k">慎选 ⚠</div><b>需要最广模型/硬件覆盖</b><p>vLLM 的模型日 0 支持、硬件后端广度与周边生态（K8s 编排、文档深度）目前仍占优。</p></div>
+    </div>
+    <p>一句话判据：<strong>负载里共享前缀越多、调用结构越复杂，SGLang 的相对优势越大</strong>；通用单轮补全负载上两者难分伯仲，选团队更熟的那个。</p>
+
+    <h2 id="c1-3"><span class="hnum">1.3</span>上手：launch_server 与两套 API</h2>
+    <p class="code-cap">shell · 安装与启动（Linux + NVIDIA GPU）</p>
+    <pre class="code"><code>uv pip install <span class="st">"sglang[all]"</span>
+
+<span class="cm"># 启动 server（默认端口 30000）</span>
+python -m sglang.launch_server \
+  --model-path Qwen/Qwen2.5-7B-Instruct \
+  --port <span class="st">30000</span></code></pre>
+    <p class="code-cap">python · OpenAI 兼容接口——与 vLLM 客户端代码零差异</p>
+    <pre class="code"><code><span class="kw">from</span> openai <span class="kw">import</span> OpenAI
+
+client = OpenAI(base_url=<span class="st">"http://localhost:30000/v1"</span>, api_key=<span class="st">"EMPTY"</span>)
+resp = client.chat.completions.create(
+    model=<span class="st">"Qwen/Qwen2.5-7B-Instruct"</span>,
+    messages=[{<span class="st">"role"</span>: <span class="st">"user"</span>, <span class="st">"content"</span>: <span class="st">"用一句话解释 RadixAttention"</span>}],
+)
+print(resp.choices[0].message.content)</code></pre>
+    <p>除 OpenAI 接口外，SGLang 还有一个<strong>原生 <code>/generate</code> 接口</strong>（接受 token 级参数与返回 meta 信息，如本请求命中缓存的 token 数 <code>cached_tokens</code>）——学习期建议用它观察缓存行为，生产上对接现有系统用 OpenAI 接口。启动日志同样值得逐行读：显存测量、KV 池容量（<code>#token</code> 数）、选中的 attention backend，与 <a class="xguide" href="vllm.html" data-guide="vllm" data-hash="#c2-2">vLLM 的启动账</a>一一对应。</p>
+
+    <h2 id="c1-4"><span class="hnum">1.4</span>关键参数与压测</h2>
+    <div class="table-scroll">
+      <table>
+        <thead><tr><th>参数</th><th>作用</th><th>与 vLLM 的对应</th></tr></thead>
+        <tbody>
+          <tr><td><code>--mem-fraction-static</code></td><td>权重 + KV 池占显存的比例，调小可留余量</td><td>≈ <code>--gpu-memory-utilization</code></td></tr>
+          <tr><td><code>--context-length</code></td><td>单请求最大上下文</td><td>≈ <code>--max-model-len</code></td></tr>
+          <tr><td><code>--max-running-requests</code></td><td>同时运行的请求上限</td><td>≈ <code>--max-num-seqs</code></td></tr>
+          <tr><td><code>--chunked-prefill-size</code></td><td>prefill 分块大小（-1 关闭）</td><td>≈ <code>--max-num-batched-tokens</code>（3.3 节）</td></tr>
+          <tr><td><code>--schedule-policy lpm</code></td><td>调度策略：lpm（最长前缀匹配，默认）/ fcfs 等</td><td><strong>vLLM 没有的东西</strong>——cache-aware 调度（2.4 节）</td></tr>
+          <tr><td><code>--schedule-conservativeness</code></td><td>调度器对显存预估的激进程度，影响抢占频率</td><td>类似 vLLM 的预算保守度，SGLang 显式暴露</td></tr>
+          <tr><td><code>--disable-radix-cache</code></td><td>关闭 radix 缓存（做对照实验用）</td><td>≈ <code>--no-enable-prefix-caching</code></td></tr>
+          <tr><td><code>--tp / --dp / --ep-size</code></td><td>张量 / 数据 / 专家并行</td><td>同名概念，见第 6 章</td></tr>
+          <tr><td><code>--enable-torch-compile</code></td><td>开启 torch.compile（小模型 decode 提速明显）</td><td>vLLM V1 默认开；SGLang 按需开</td></tr>
+          <tr><td><code>--speculative-algorithm EAGLE3</code></td><td>投机解码（EAGLE 系）</td><td>≈ <code>--speculative-config</code></td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p class="code-cap">shell · 压测：与 vLLM 指南 §2.5 相同的方法学</p>
+    <pre class="code"><code>python -m sglang.bench_serving --backend sglang \
+  --num-prompts <span class="st">200</span> --request-rate <span class="st">8</span>
+<span class="cm"># 多轮/共享前缀负载对比：--dataset-name generated-shared-prefix</span></code></pre>
+    <p>动手实验建议（记进笔记）：① 用共享前缀数据集分别在默认与 <code>--disable-radix-cache</code> 下压测，对比 TTFT 与 <code>cached_tokens</code>——这是第 2 章的实证前菜；② 对照 <code>--schedule-policy fcfs</code> 与默认 <code>lpm</code>，观察命中率差异（2.4 节解释机制）。压测指标体系（TTFT/ITL/吞吐/goodput）与 <a class="xguide" href="vllm.html" data-guide="vllm" data-hash="#c2-5">vLLM 指南 §2.5</a> 完全通用，不再重复。</p>
+
+    <div class="notes" data-notes="c1">
+      <p class="cl-title">第 1 章 · 我的笔记</p>
+      <textarea placeholder="记下你的理解、疑问、实验数据……内容自动保存在本机浏览器，可在左侧「导出笔记」一键导出为 Markdown。"></textarea>
+    </div>
+
+    <div class="checklist" data-stage="c1">
+      <p class="cl-title">第 1 章 · 完成清单</p>
+      <label class="check-item"><input type="checkbox"><span>能说出 SGLang 的三张牌，以及它们共同的问题意识（LLM 程序）</span></label>
+      <label class="check-item"><input type="checkbox"><span>能对一个具体业务负载给出「选 SGLang 还是 vLLM」的判断与理由</span></label>
+      <label class="check-item"><input type="checkbox"><span>跑通 launch_server，用原生 /generate 接口观察到 cached_tokens</span></label>
+      <label class="check-item"><input type="checkbox"><span>完成 radix cache 开/关的对照压测，记录 TTFT 差异</span></label>
+      <label class="check-item"><input type="checkbox"><span>能把 5 个以上 SGLang 参数映射到 vLLM 的对应参数</span></label>
+    </div>
+
+    <div class="pager">
+      <button data-goto="s-home"><small>← 0x00</small>导览 · 全书地图</button>
+      <button class="next" data-goto="c2"><small>0x02 →</small>第 2 章 · RadixAttention</button>
+    </div>
+  </div>
+</section>

@@ -1,0 +1,138 @@
+<!-- ================================================================
+     0x03 第 3 章 · GGUF 与量化动物园
+================================================================ -->
+<section class="stage" id="c3">
+  <header class="stage-head">
+    <div class="wrap">
+      <p class="eyebrow">Chapter 3 · 0x03 · GGUF &amp; Quantization</p>
+      <h1>GGUF 与量化动物园：把 13 GB 塞进 4 GB 的手艺</h1>
+      <div class="stage-meta">
+        <span>建议时长 <b>1 周</b></span>
+        <span>产出 <b>能读懂任意 GGUF 文件名并亲手量化一个模型</b></span>
+      </div>
+    </div>
+  </header>
+
+  <div class="wrap">
+    <div class="toc">
+      <p class="toc-title">本章内容</p>
+      <ol>
+        <li><a href="#c3-1"><span class="tno">3.1</span>GGUF 文件解剖</a></li>
+        <li><a href="#c3-2"><span class="tno">3.2</span>块量化机制：打包动画</a></li>
+        <li><a href="#c3-3"><span class="tno">3.3</span>动物园导览：Q4_K_M 们的命名法</a></li>
+        <li><a href="#c3-4"><span class="tno">3.4</span>imatrix 与验收</a></li>
+      </ol>
+    </div>
+
+    <p class="lead">GPTQ/AWQ 的量化数学在 <a class="xguide" href="vllm.html" data-guide="vllm" data-hash="#c4-2">vLLM 指南 §4.2</a>；llama.cpp 的量化是另一个门派：<strong>不依赖校准数据的直接舍入 + 极致的位打包工程 + 一套自成体系的命名法</strong>。理解它，HuggingFace 上满屏的 <code>Q4_K_M.gguf</code> 就从乱码变成菜单。</p>
+
+    <h2 id="c3-1"><span class="hnum">3.1</span>GGUF 文件解剖</h2>
+    <div class="fig">
+      <svg viewBox="0 0 680 240" role="img" aria-label="GGUF 文件布局：头部、元数据、张量表与对齐的数据区">
+        <rect x="10" y="60" width="80" height="60" rx="8" fill="var(--teal)" opacity=".8"/>
+        <text x="50" y="86" text-anchor="middle" class="svg-small" fill="#fff">magic</text>
+        <text x="50" y="102" text-anchor="middle" class="svg-small" fill="#fff">+ 版本</text>
+        <rect x="98" y="60" width="180" height="60" rx="8" fill="var(--gold)" opacity=".85"/>
+        <text x="188" y="80" text-anchor="middle" class="svg-small" fill="#1A1205">元数据 KV 表</text>
+        <text x="188" y="96" text-anchor="middle" class="svg-small" fill="#1A1205">架构·超参·tokenizer</text>
+        <text x="188" y="112" text-anchor="middle" class="svg-small" fill="#1A1205">chat template…</text>
+        <rect x="286" y="60" width="130" height="60" rx="8" fill="var(--purple)" opacity=".8"/>
+        <text x="351" y="86" text-anchor="middle" class="svg-small" fill="#fff">张量信息表</text>
+        <text x="351" y="102" text-anchor="middle" class="svg-small" fill="#fff">名称·形状·类型·偏移</text>
+        <rect x="424" y="60" width="246" height="60" rx="8" class="svg-box"/>
+        <text x="547" y="86" text-anchor="middle" class="svg-small">张量数据区（按页对齐）</text>
+        <text x="547" y="102" text-anchor="middle" class="svg-small">逐层量化块，可直接 mmap</text>
+        <text x="10" y="156" class="svg-small">· 自描述：tokenizer 与 chat template 全在文件里 —— 一个文件 = 一个可运行的模型，不需要伴随文件</text>
+        <text x="10" y="178" class="svg-small">· 数据区页对齐 → mmap 直接映射为内存中的张量：加载 = 建立映射，秒级完成，多进程共享同一份物理内存</text>
+        <text x="10" y="200" class="svg-small">· 每个张量可用不同量化类型 —— 混合精度策略（重要层高精度）的载体（3.3 节的 _M/_S 就在做这件事）</text>
+        <text x="10" y="222" class="svg-small">· 对照：服务端引擎的 checkpoint（safetensors + config + tokenizer 一堆文件）为训练生态而生，GGUF 为分发而生</text>
+      </svg>
+    </div>
+
+    <h2 id="c3-2"><span class="hnum">3.2</span>块量化机制：打包动画</h2>
+    <p>llama.cpp 的量化不需要校准数据集——它对每<strong>小块</strong>权重独立做「找缩放、舍入、打包」。先看动画再读解释：</p>
+
+    <div class="demo">
+      <div class="demo-head">
+        <span class="demo-title">动画 · 8 个权重的块量化打包（Q4 简化版）</span>
+        <div class="demo-controls">
+          <button class="btn primary" data-anim="qpack">播放</button>
+        </div>
+      </div>
+      <p class="demo-sub">一块 FP16 权重（此处 8 个，真实 Q4_0 为 32 个）：找出块内最大绝对值 → 由它定缩放因子 scale → 每个权重除以 scale 舍入成 4-bit 整数 → 打包成「1 个 scale + 一串 4-bit 码」。解码时 w ≈ code × scale，就地反量化。</p>
+      <div id="anim-qpack"></div>
+      <div class="legend">
+        <span><i style="background:var(--gold)"></i>块内最大值（决定 scale）</span>
+        <span><i style="background:var(--teal)"></i>4-bit 码字</span>
+      </div>
+    </div>
+
+    <p>这套机制的取舍一目了然：<strong>优点</strong>——无需校准、任何模型即到即量、解码只是一次乘法（SIMD 友好）；<strong>弱点</strong>——块内如果有一个 outlier，scale 被它撑大，其余权重的精度全被牺牲。动物园里的演化史就是围绕这个弱点展开的。</p>
+
+    <h2 id="c3-3"><span class="hnum">3.3</span>动物园导览：Q4_K_M 们的命名法</h2>
+    <div class="table-scroll">
+      <table>
+        <thead><tr><th>世代</th><th>代表</th><th>机制要点</th><th>地位</th></tr></thead>
+        <tbody>
+          <tr><td>传统型</td><td>Q4_0 / Q4_1 / Q8_0</td><td>朴素块量化（32 权重/块，1~2 个 scale）</td><td>Q8_0 仍是「近无损」标准；Q4_0/1 已被 K 系取代</td></tr>
+          <tr><td>K-quants</td><td>Q4_K_M / Q5_K_M / Q3_K_S</td><td><strong>超块结构</strong>：256 权重的超块内含 8 个子块，子块 scale 本身再被 6-bit 量化（「scale 的 scale」）——同样位宽下精度显著更高</td><td>当前主力；_S/_M/_L 表示对关键层（attention 输出、embedding 等）保留更高精度的混合策略档位</td></tr>
+          <tr><td>i-quants</td><td>IQ4_XS / IQ2_XXS / IQ1_S</td><td>基于<strong>码本/格点</strong>的向量量化思想 + 通常配合 imatrix——把 2~3 bit 区间做到可用</td><td>极限压缩场景（大模型塞小内存）；解码稍慢于 K 系</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <div class="fig">
+      <svg viewBox="0 0 680 300" role="img" aria-label="7B 模型各量化档位的体积与困惑度损失散点图">
+        <line x1="70" y1="250" x2="650" y2="250" class="svg-arrow"/>
+        <line x1="70" y1="250" x2="70" y2="30" class="svg-arrow"/>
+        <text x="360" y="286" text-anchor="middle" class="svg-small">7B 模型文件体积 (GB) →</text>
+        <text x="34" y="140" class="svg-small" transform="rotate(-90 34 140)">困惑度损失 ↑</text>
+        <circle cx="610" cy="238" r="8" fill="var(--line)"/>
+        <text x="610" y="222" text-anchor="middle" class="svg-small">F16 · 13.5G</text>
+        <circle cx="390" cy="234" r="8" fill="var(--teal)" opacity=".8"/>
+        <text x="390" y="218" text-anchor="middle" class="svg-small">Q8_0 · 7.2G</text>
+        <circle cx="295" cy="224" r="8" fill="var(--teal)"/>
+        <text x="295" y="208" text-anchor="middle" class="svg-small">Q5_K_M · 4.8G</text>
+        <circle cx="262" cy="204" r="10" fill="var(--gold)"/>
+        <text x="262" y="186" text-anchor="middle" class="svg-label" fill="var(--gold-ink)">Q4_K_M · 4.1G</text>
+        <circle cx="238" cy="210" r="8" fill="var(--purple)" opacity=".85"/>
+        <text x="238" y="238" text-anchor="middle" class="svg-small">IQ4_XS · 3.7G</text>
+        <circle cx="215" cy="150" r="8" fill="var(--teal)" opacity=".6"/>
+        <text x="215" y="134" text-anchor="middle" class="svg-small">Q3_K_M · 3.3G</text>
+        <circle cx="180" cy="70" r="8" fill="var(--red)" opacity=".8"/>
+        <text x="180" y="54" text-anchor="middle" class="svg-small">Q2_K · 2.7G</text>
+        <rect x="225" y="180" width="110" height="66" rx="10" fill="none" stroke="var(--gold)" stroke-dasharray="5 4"/>
+        <text x="280" y="266" text-anchor="middle" class="svg-small" fill="var(--gold-ink)">甜点区</text>
+        <text x="80" y="46" class="svg-small">· 曲线在 4-bit 附近有个「膝盖」：再往下压，质量损失开始陡增 —— Q4_K_M 因此成为社区默认</text>
+      </svg>
+      <p class="fig-cap"><b>选型口诀：</b>内存充裕 → Q5_K_M 或 Q8_0；均衡默认 → <strong>Q4_K_M</strong>；塞不下才考虑 Q3/IQ 系；Q2 级别仅在「能跑就行」时使用（数值为典型量级，随模型浮动）。文件名现在会读了：<code>Qwen2.5-7B-Instruct-Q4_K_M.gguf</code> = 该模型的 4-bit K-quant 混合精度中档。</p>
+    </div>
+
+    <h2 id="c3-4"><span class="hnum">3.4</span>imatrix 与验收</h2>
+    <p><strong>importance matrix（imatrix）</strong>是 llama.cpp 向「校准派」的一次靠拢：先用代表性文本跑一遍模型，统计各权重的<strong>激活加权重要性</strong>，量化时对重要权重优先保精度——思想与 AWQ 的「保护显著通道」同源（<a class="xguide" href="vllm.html" data-guide="vllm" data-hash="#c4-2">vLLM §4.2</a>），实现却嫁接在块量化体系上。低位宽（Q3 以下与全部 i-quants）收益显著，HuggingFace 上的高质量 GGUF 几乎都标注「with imatrix」。</p>
+    <pre class="code"><code><span class="cm"># 亲手量化三部曲（本机可完成）</span>
+python convert_hf_to_gguf.py ./Qwen2.5-1.5B --outfile q.f16.gguf   <span class="cm"># HF → GGUF(F16)</span>
+llama-imatrix -m q.f16.gguf -f calib.txt -o q.imatrix              <span class="cm"># 可选：算 imatrix</span>
+llama-quantize --imatrix q.imatrix q.f16.gguf q.Q4_K_M.gguf Q4_K_M <span class="cm"># 量化</span>
+llama-perplexity -m q.Q4_K_M.gguf -f wiki.test.raw                 <span class="cm"># 困惑度验收</span></code></pre>
+    <p>验收纪律与服务端一致：困惑度只是烟雾测试，<strong>拿你的真实任务样本对比 F16 与量化版的输出</strong>才是硬验收——尤其低位宽档的格式遵循与长输出稳定性（<a class="xguide" href="vllm.html" data-guide="vllm" data-hash="#c4-2">§4.2.3</a> 的告诫原样适用）。</p>
+
+    <div class="notes" data-notes="c3">
+      <p class="cl-title">第 3 章 · 我的笔记</p>
+      <textarea placeholder="记下你的理解、疑问、实验数据……内容自动保存在本机浏览器，可在左侧「导出笔记」一键导出为 Markdown。"></textarea>
+    </div>
+
+    <div class="checklist" data-stage="c3">
+      <p class="cl-title">第 3 章 · 完成清单</p>
+      <label class="check-item"><input type="checkbox"><span>能画出 GGUF 四段布局并解释 mmap 为什么快</span></label>
+      <label class="check-item"><input type="checkbox"><span>能手推一个小块的量化打包过程（scale、码字、压缩比）</span></label>
+      <label class="check-item"><input type="checkbox"><span>能解释 K-quant 超块与「scale 的 scale」解决什么问题</span></label>
+      <label class="check-item"><input type="checkbox"><span>能读懂任意 GGUF 文件名并按内存预算选型</span></label>
+      <label class="check-item"><input type="checkbox"><span>亲手完成转换→imatrix→量化→困惑度四部曲</span></label>
+    </div>
+
+    <div class="pager">
+      <button data-goto="c2"><small>← 0x02</small>第 2 章 · 上手与构建</button>
+      <button class="next" data-goto="c4"><small>0x04 →</small>第 4 章 · 运行机制</button>
+    </div>
+  </div>
+</section>

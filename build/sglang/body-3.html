@@ -1,0 +1,132 @@
+<!-- ================================================================
+     0x03 第 3 章 · 调度与执行
+================================================================ -->
+<section class="stage" id="c3">
+  <header class="stage-head">
+    <div class="wrap">
+      <p class="eyebrow">Chapter 3 · 0x03 · Scheduling &amp; Execution</p>
+      <h1>调度与执行：overlap、分块与 jump-forward</h1>
+      <div class="stage-meta">
+        <span>建议时长 <b>1 周</b></span>
+        <span>产出 <b>能画出 overlap 时间线并解释 jump-forward 的收益来源</b></span>
+      </div>
+    </div>
+  </header>
+
+  <div class="wrap">
+    <div class="toc">
+      <p class="toc-title">本章内容</p>
+      <ol>
+        <li><a href="#c3-1"><span class="tno">3.1</span>overlap 调度器：把 CPU 藏进 GPU 的影子里</a></li>
+        <li><a href="#c3-2"><span class="tno">3.2</span>batching 与分块：熟悉的配方，SGLang 的口味</a></li>
+        <li><a href="#c3-3"><span class="tno">3.3</span>jump-forward：结构化输出的跳步生成</a></li>
+        <li><a href="#c3-4"><span class="tno">3.4</span>执行层：FlashInfer、CUDA Graph 与 torch.compile</a></li>
+      </ol>
+    </div>
+
+    <p class="lead">这一章讲 SGLang 的执行侧三件套：把调度开销藏进 GPU 执行影子里的 <strong>overlap 调度器</strong>、与 vLLM 同源但参数不同的 batching 体系、以及结构化输出的招牌——<strong>压缩 FSM + jump-forward</strong>。</p>
+
+    <h2 id="c3-1"><span class="hnum">3.1</span>overlap 调度器：把 CPU 藏进 GPU 的影子里</h2>
+    <p>vLLM 指南 <a class="xguide" href="vllm.html" data-guide="vllm" data-hash="#c3-4">§3.4 深入块</a>讲过：调度是 CPU 干的活，一步几百微秒，若与 GPU 串行就是步间空隙。SGLang 是把这件事做成<strong>默认且彻底</strong>的先行者（v0.4 的「zero-overhead batch scheduler」）：调度线程<strong>常年领先 GPU 一个 batch</strong>——GPU 跑第 N 批时，CPU 已把第 N+1 批的组批、radix 匹配、元数据与张量准备全部做完，GPU 一停就能立刻吃下一批。</p>
+    <div class="fig">
+      <svg viewBox="0 0 680 250" role="img" aria-label="朴素调度与 overlap 调度的 CPU/GPU 时间线对比">
+        <text x="10" y="18" class="svg-label">朴素串行：GPU 每步之间等 CPU</text>
+        <text x="10" y="46" class="svg-small">CPU</text>
+        <rect x="50" y="34" width="70" height="18" rx="4" fill="var(--teal)" opacity=".8"/>
+        <rect x="230" y="34" width="70" height="18" rx="4" fill="var(--teal)" opacity=".8"/>
+        <rect x="410" y="34" width="70" height="18" rx="4" fill="var(--teal)" opacity=".8"/>
+        <text x="10" y="76" class="svg-small">GPU</text>
+        <rect x="120" y="64" width="110" height="18" rx="4" fill="var(--gold)" opacity=".85"/>
+        <rect x="300" y="64" width="110" height="18" rx="4" fill="var(--gold)" opacity=".85"/>
+        <rect x="480" y="64" width="110" height="18" rx="4" fill="var(--gold)" opacity=".85"/>
+        <text x="126" y="77" class="svg-small" fill="#1A1205">batch N</text>
+        <text x="306" y="77" class="svg-small" fill="#1A1205">batch N+1</text>
+        <text x="486" y="77" class="svg-small" fill="#1A1205">batch N+2</text>
+        <text x="238" y="100" class="svg-small" fill="var(--red)">↑ 空隙 = 调度 + 准备的 CPU 时间</text>
+
+        <text x="10" y="140" class="svg-label">overlap：CPU 常年领先一个 batch，GPU 无缝</text>
+        <text x="10" y="168" class="svg-small">CPU</text>
+        <rect x="50" y="156" width="70" height="18" rx="4" fill="var(--teal)" opacity=".8"/>
+        <rect x="130" y="156" width="70" height="18" rx="4" fill="var(--teal)" opacity=".8"/>
+        <rect x="245" y="156" width="70" height="18" rx="4" fill="var(--teal)" opacity=".8"/>
+        <rect x="360" y="156" width="70" height="18" rx="4" fill="var(--teal)" opacity=".8"/>
+        <text x="54" y="169" class="svg-small" fill="#fff">调度 N</text>
+        <text x="134" y="169" class="svg-small" fill="#fff">调度 N+1</text>
+        <text x="249" y="169" class="svg-small" fill="#fff">调度 N+2</text>
+        <text x="364" y="169" class="svg-small" fill="#fff">调度 N+3</text>
+        <text x="10" y="198" class="svg-small">GPU</text>
+        <rect x="130" y="186" width="112" height="18" rx="4" fill="var(--gold)" opacity=".85"/>
+        <rect x="244" y="186" width="112" height="18" rx="4" fill="var(--gold)" opacity=".85"/>
+        <rect x="358" y="186" width="112" height="18" rx="4" fill="var(--gold)" opacity=".85"/>
+        <rect x="472" y="186" width="112" height="18" rx="4" fill="var(--gold)" opacity=".85"/>
+        <text x="136" y="199" class="svg-small" fill="#1A1205">batch N</text>
+        <text x="250" y="199" class="svg-small" fill="#1A1205">batch N+1</text>
+        <text x="364" y="199" class="svg-small" fill="#1A1205">batch N+2</text>
+        <text x="478" y="199" class="svg-small" fill="#1A1205">batch N+3</text>
+        <text x="10" y="234" class="svg-small">· 代价：CPU 决策基于「上一批还没出结果」的状态 → 采样出的 token 要异步回填，投机/约束解码的联动更复杂</text>
+      </svg>
+      <p class="fig-cap"><b>重叠不是免费的。</b>CPU 提前组批意味着它看不到第 N 批的采样结果——完成判定、radix 树插入、约束解码的状态推进都要小心地异步化。这套「提前一步 + 异步回填」的实现细节在 <code>scheduler.py</code> 的 overlap 事件循环里（第 5 章）。vLLM V1 后来将同类机制做进引擎（async scheduling），两家在此殊途同归——工程史上很常见：<strong>好设计会被对手学走，先做的人定义了标准</strong>。</p>
+    </div>
+
+    <h2 id="c3-2"><span class="hnum">3.2</span>batching 与分块：熟悉的配方，SGLang 的口味</h2>
+    <p>continuous batching、chunked prefill、抢占恢复——机制原理与 <a class="xguide" href="vllm.html" data-guide="vllm" data-hash="#c3-3">vLLM 指南第 3 章</a>一致，不再重讲。值得记的是 SGLang 的三处口味差异：</p>
+    <ul>
+      <li><strong>组批单位是 ScheduleBatch</strong>：prefill 批与 decode 批在概念上仍分开组（prefill 批可夹带 decode，受 <code>--chunked-prefill-size</code> 控制），不像 vLLM V1 那样彻底抹平——但效果等价：ITL 平滑、算力带宽混吃。</li>
+      <li><strong>入场即匹配</strong>：新请求进 waiting 队列时就做 radix 匹配（决定 LPM 排序），而不是调度时才查——匹配结果也是「这个请求还需要算多少 token」的依据，缓存与调度深度耦合是 SGLang 的一贯风格。</li>
+      <li><strong>显存预估用 conservativeness 旋钮</strong>：radix 缓存的可逐出部分让「还能塞几个请求」变成弹性问题，<code>--schedule-conservativeness</code> 控制预估的激进程度——激进则并发高但抢占多，保守反之。压测时遇到吞吐上不去或 <code>KV cache pool is full</code> 告警，先动这个旋钮。</li>
+    </ul>
+
+    <h2 id="c3-3"><span class="hnum">3.3</span>jump-forward：结构化输出的跳步生成</h2>
+    <p>vLLM 的结构化输出（<a class="xguide" href="vllm.html" data-guide="vllm" data-hash="#c2-3">§2.3.2</a>）用 bitmask <strong>禁止</strong>非法 token——每步仍要跑一次完整前向。SGLang 团队多问了一句：既然语法自动机知道「下一段只有唯一合法内容」（比如 JSON 里的 <code>", "age": </code>），<strong>为什么还要让模型一个个「猜」这些注定的 token？</strong>答案就是 jump-forward：把正则/JSON schema 编译成<strong>压缩 FSM</strong>（把线性无分支的状态链合并成一条边），解码时遇到「唯一后继」的边，直接把整段 token <strong>追加进序列、跳过前向</strong>；只有真正需要模型决策的位置（值、数字、自由文本）才逐 token 生成。</p>
+
+    <div class="demo">
+      <div class="demo-head">
+        <span class="demo-title">动画 · 生成一段 JSON：逐 token vs jump-forward</span>
+        <div class="demo-controls">
+          <button class="btn primary" data-anim="jumpf">播放</button>
+        </div>
+      </div>
+      <p class="demo-sub">目标输出 <code>{"name": "小明", "age": 18}</code>。灰色格子 = 语法注定的字符（FSM 一次性整段写入，零次前向）；青色格子 = 模型真正决策的内容（逐 token 前向）。右侧计数器对比两种方式消耗的前向次数。</p>
+      <div id="anim-jumpf"></div>
+      <div class="legend">
+        <span><i style="background:var(--line)"></i>FSM 跳步写入（0 次前向）</span>
+        <span><i style="background:var(--teal)"></i>模型逐 token 生成（1 次前向/格）</span>
+      </div>
+    </div>
+
+    <p>收益立竿见影：JSON 越「骨架重、血肉轻」，跳过的比例越高——模板化输出场景常见 1.5~3× 的生成提速，且<strong>格式合法性 100% 保证</strong>（写进去的就是语法要求的）。一个微妙处值得深究：</p>
+    <details class="deep">
+      <summary>深入：跳步会不会改变分布？tokenizer 边界的坑</summary>
+      <div class="deep-body">
+        <p>两个细节让 jump-forward 不是「白拿」：① <strong>分布视角</strong>——被跳过的 token 本来就只有唯一合法选择（其他 token 概率会被 mask 成 0），所以跳步不改变输出分布，这点与投机解码的「无损」论证异曲同工；② <strong>tokenizer 边界</strong>——直接把字符串拼进 token 序列，可能产生与模型自然生成不同的 token 切分（比如 <code>": "</code> 与后续字符合并成不同 token），SGLang 的实现要做 <strong>retokenization 对齐</strong>：跳步后把尾部若干字符回退重切，保证后续生成的 token 边界与模型训练分布一致，否则质量会悄悄劣化。这类「看似显然、细节致命」的工程点，正是读源码（<code>constrained/</code> 目录）的乐趣所在。现代后端（xgrammar 等）已把压缩 FSM + jump-forward 抽象成通用库，vLLM 亦可受益——又一次「先行者定义标准」。</p>
+      </div>
+    </details>
+
+    <h2 id="c3-4"><span class="hnum">3.4</span>执行层：FlashInfer、CUDA Graph 与 torch.compile</h2>
+    <ul>
+      <li><strong>FlashInfer 深度绑定</strong>：SGLang 与 FlashInfer（面向服务场景的 attention kernel 库，<a class="xguide" href="vllm.html" data-guide="vllm" data-hash="#c4-3">vLLM 指南 §4.3.2</a>）同气连枝，默认后端即是它；分组 decode、投机验证等 kernel 常在 SGLang 先用起来。<code>sgl-kernel</code> 包则收纳自研 kernel（含对 Blackwell 的适配）。</li>
+      <li><strong>CUDA Graph</strong>：decode 批按尺寸档位预录整图重放，原理同 <a class="xguide" href="vllm.html" data-guide="vllm" data-hash="#c4-4">vLLM §4.4</a>；<code>--disable-cuda-graph</code> 做对照。</li>
+      <li><strong>torch.compile 按需开</strong>：<code>--enable-torch-compile</code> 对中小模型 decode 提速可观；大模型编译时间与收益要权衡——与 vLLM「默认全开」的取向不同，SGLang 把选择权留给部署者。</li>
+      <li><strong>投机解码</strong>：EAGLE-2/EAGLE-3 是主打（团队还开源了 SpecForge 训练草稿头），<code>--speculative-algorithm EAGLE3</code> 一键启用；原理与适用边界见 <a class="xguide" href="vllm.html" data-guide="vllm" data-hash="#c4-1">vLLM §4.1</a>，结论完全通用。</li>
+    </ul>
+
+    <div class="notes" data-notes="c3">
+      <p class="cl-title">第 3 章 · 我的笔记</p>
+      <textarea placeholder="记下你的理解、疑问、实验数据……内容自动保存在本机浏览器，可在左侧「导出笔记」一键导出为 Markdown。"></textarea>
+    </div>
+
+    <div class="checklist" data-stage="c3">
+      <p class="cl-title">第 3 章 · 完成清单</p>
+      <label class="check-item"><input type="checkbox"><span>能画出朴素 vs overlap 的 CPU/GPU 时间线，并说出重叠的代价</span></label>
+      <label class="check-item"><input type="checkbox"><span>能说出 SGLang batching 与 vLLM 的三处口味差异</span></label>
+      <label class="check-item"><input type="checkbox"><span>能解释压缩 FSM 是什么、jump-forward 为什么不改变输出分布</span></label>
+      <label class="check-item"><input type="checkbox"><span>能讲出 retokenization 对齐要解决的坑</span></label>
+      <label class="check-item"><input type="checkbox"><span>跑过一次 --disable-cuda-graph 或 torch-compile 的对照压测</span></label>
+    </div>
+
+    <div class="pager">
+      <button data-goto="c2"><small>← 0x02</small>第 2 章 · RadixAttention</button>
+      <button class="next" data-goto="c4"><small>0x04 →</small>第 4 章 · 前端 DSL</button>
+    </div>
+  </div>
+</section>

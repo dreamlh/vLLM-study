@@ -1,0 +1,194 @@
+<!-- ================================================================
+     0x04 Chapter 4 · Inference Acceleration
+================================================================ -->
+<section class="stage" id="c4">
+  <header class="stage-head">
+    <div class="wrap">
+      <p class="eyebrow">Chapter 4 · 0x04 · Acceleration</p>
+      <h1>Acceleration: stealing time inside physical limits</h1>
+      <div class="stage-meta">
+        <span>Suggested time <b>2 weeks</b></span>
+        <span>Outcome <b>pick acceleration techniques for a concrete scenario, with reasons</b></span>
+      </div>
+    </div>
+  </header>
+
+  <div class="wrap">
+    <div class="toc">
+      <p class="toc-title">In this chapter</p>
+      <ol>
+        <li><a href="#c4-1"><span class="tno">4.1</span>Speculative decoding: theory, family tree, vLLM's choices</a></li>
+        <li><a href="#c4-2"><span class="tno">4.2</span>Quantization: formats, kernels, selection</a></li>
+        <li><a href="#c4-3"><span class="tno">4.3</span>The attention-kernel ecosystem</a></li>
+        <li><a href="#c4-4"><span class="tno">4.4</span>CUDA Graphs and torch.compile</a></li>
+      </ol>
+    </div>
+
+    <p class="lead">Chapter 3's memory and scheduling decided "how much fits, how full the queue runs". This chapter's four technique families each attack one specific physical cost: speculative decoding attacks decode's <strong>serial dependency</strong>, quantization attacks <strong>bytes moved</strong>, attention kernels attack <strong>HBM round-trips</strong>, and CUDA Graphs + compilation attack <strong>CPU overhead</strong>. Know which slice of time each one steals, and selection stops being guesswork.</p>
+
+    <h2 id="c4-1"><span class="hnum">4.1</span>Speculative decoding: theory, family tree, vLLM's choices</h2>
+    <h3><span class="h3num">4.1.1</span>The principle: draft-then-verify, faster but not dumber</h3>
+    <p>Chapter 1 established two facts about decode: ① tokens depend serially, one per step; ② a forward pass is dominated by weight movement, so <strong>computing a few extra tokens is nearly free</strong>. Speculative decoding combines them into a lever: a cheap "drafter" quickly guesses k candidate tokens, then the big model <strong>verifies all k positions in one parallel forward pass</strong> — keeping however many pass.</p>
+    <p>Correctness rests on <strong>rejection sampling</strong>: with draft distribution q and target distribution p, accept candidate x with probability min(1, p(x)/q(x)); on the first rejection, resample from the normalized residual (p−q)₊ and end the round. <a class="ref" href="https://arxiv.org/abs/2211.17192">Leviathan et al. 2022</a> and <a class="ref" href="https://arxiv.org/abs/2302.01318">Chen et al. 2023</a> (DeepMind, independently and concurrently) proved the output distribution is <strong>exactly identical</strong> to sampling from the big model directly — faster, but mathematically not dumber. With per-token acceptance rate α, each round yields (1−α^{k+1})/(1−α) tokens in expectation; α≈0.8, k=4 gives ~3.3 per round — a 2~3× latency improvement.</p>
+
+    <div class="demo">
+      <div class="demo-head">
+        <span class="demo-title">Animation · One round: draft 4, harvest 3</span>
+        <div class="demo-controls">
+          <button class="btn primary" data-anim="sd">Play</button>
+        </div>
+      </div>
+      <p class="demo-sub">The drafter guesses 4 candidates one by one (gray — fast and cheap); the target model verifies all 4 positions <strong>in a single forward pass</strong>: the first 2 are accepted (green), the 3rd is rejected and corrected on the spot (gold = the token the big model sampled itself), and everything after it is discarded.</p>
+      <div id="anim-sd"></div>
+      <div class="legend">
+        <span><i style="background:var(--line)"></i>draft token</span>
+        <span><i style="background:var(--green)"></i>accepted</span>
+        <span><i style="background:var(--red)"></i>rejected</span>
+        <span><i style="background:var(--gold)"></i>target's correction</span>
+      </div>
+    </div>
+
+    <h3><span class="h3num">4.1.2</span>The family tree: five schools of drafters</h3>
+    <p>All speculative-decoding research orbits one question: <strong>where do you find a drafter that's both fast and accurate?</strong> Five schools, in order of appearance:</p>
+    <div class="table-scroll">
+      <table>
+        <thead><tr><th>School</th><th>How it drafts</th><th>Pros / cons</th><th>Papers</th></tr></thead>
+        <tbody>
+          <tr><td><b>Independent draft model</b></td><td>a small same-family model (e.g. 68M drafting for 70B) drafts autoregressively</td><td>direct idea; but needs a separately trained and maintained small model, costs memory, and vocabularies must align</td><td><a class="ref" href="https://arxiv.org/abs/2211.17192">Leviathan 22</a> / <a class="ref" href="https://arxiv.org/abs/2302.01318">Chen 23</a></td></tr>
+          <tr><td><b>n-gram matching</b></td><td>no model: match the sequence's last n tokens against the prompt and propose what followed</td><td>zero cost, zero memory; only works when output echoes input (rewriting, RAG, code editing)</td><td>Prompt Lookup Decoding (PLD)</td></tr>
+          <tr><td><b>Medusa</b></td><td>several parallel decoding heads on the target model guess multiple positions at once; tree candidates</td><td>no separate model; heads are mutually independent so acceptance is mediocre — largely superseded by EAGLE</td><td><a class="ref" href="https://arxiv.org/abs/2401.10774">Medusa 2024</a></td></tr>
+          <tr><td><b>EAGLE family</b></td><td>a light head runs autoregressively on the target model's <strong>last hidden states</strong> — drafting in feature space, not token space</td><td>highest acceptance today (hidden states carry far more signal than token ids); needs one trained head per target model. EAGLE-2 adds dynamic draft trees; EAGLE-3 fuses multi-level features for another step up</td><td><a class="ref" href="https://arxiv.org/abs/2401.15077">EAGLE</a> / <a class="ref" href="https://arxiv.org/abs/2503.01840">EAGLE-3</a></td></tr>
+          <tr><td><b>MTP</b></td><td>the model is <strong>pretrained</strong> with a multi-token-prediction module — born knowing how to guess ahead</td><td>trained jointly with the model, high acceptance, "ships from the factory"; only DeepSeek-V3/R1-style models have it</td><td><a class="ref" href="https://arxiv.org/abs/2412.19437">DeepSeek-V3</a></td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <details class="deep">
+      <summary>Deep dive: EAGLE's architecture, and what "tree drafting" actually is</summary>
+      <div class="deep-body">
+        <p><strong>EAGLE's key insight</strong>: training a small model directly on token sequences is hard because tokens are sampled and inherently high-entropy; but the target model's <strong>last-layer hidden state (feature)</strong> is a deterministic computation, far more regular. EAGLE's draft head is a single decoder layer whose input concatenates "the previous position's feature + the sampled token's embedding", predicting the next position's feature, then reusing the target model's own LM head to get the draft token. Because it reuses the target's features and vocabulary head, one layer reaches ~80% acceptance; EAGLE-3 fuses low/mid/high-level features and predicts tokens directly, raising scalability another notch (<a class="ref" href="https://arxiv.org/abs/2503.01840">training-time-test details in the paper</a>).</p>
+        <p><strong>Tree drafting and tree attention</strong>: chained drafting has a weakness — one early miss voids everything after it. Since verification is parallel anyway, why not verify a <strong>candidate tree</strong>: take top-2 at the first position, expand each by top-2… flatten all paths of the tree into one sequence for the target model, use a special <strong>tree attention mask</strong> (each node attends only to its ancestor path), verify all branches in one pass, and keep the deepest surviving path. EAGLE-2's improvement is growing the tree <strong>dynamically</strong> by node confidence, trimming fixed-shape waste. This is why kernel libraries like FlashInfer ship dedicated support for tree-verification masks (§4.3).</p>
+        <p><strong>Two flavors of verification</strong>: greedy (temperature=0) reduces to exact match — "draft token == target argmax"; sampling uses §4.1.1's rejection sampling. vLLM's rejection sampler is a dedicated kernel — accept/reject decisions across every request and draft position must run in parallel, or a Python loop would eat the entire gain (you'll meet it in §5.6).</p>
+      </div>
+    </details>
+    <h3><span class="h3num">4.1.3</span>What vLLM actually implements</h3>
+    <p>vLLM V1 follows the <strong>"no independent draft model"</strong> route: currently <code>ngram</code>, <code>eagle</code> / <code>eagle3</code>, <code>medusa</code>, and DeepSeek-style <code>mtp</code> (the V0-era separate-small-model path wasn't carried into V1 — scheduling two models is complex and EAGLE beats it anyway). Configure via <code>--speculative-config</code> with JSON:</p>
+    <pre class="code"><code><span class="cm"># n-gram: zero cost — use it first to check your workload has "draftable" text</span>
+vllm serve meta-llama/Llama-3.1-8B-Instruct \
+  --speculative-config '{<span class="st">"method"</span>: <span class="st">"ngram"</span>, <span class="st">"num_speculative_tokens"</span>: <span class="st">4</span>,
+                         <span class="st">"prompt_lookup_max"</span>: <span class="st">3</span>}'
+
+<span class="cm"># EAGLE-3: the highest-acceptance general option; heads exist for mainstream models</span>
+vllm serve meta-llama/Llama-3.1-8B-Instruct \
+  --speculative-config '{<span class="st">"method"</span>: <span class="st">"eagle3"</span>,
+                         <span class="st">"model"</span>: <span class="st">"yuhuili/EAGLE3-LLaMA3.1-Instruct-8B"</span>,
+                         <span class="st">"num_speculative_tokens"</span>: <span class="st">4</span>}'</code></pre>
+    <p>At runtime the log periodically prints the <strong>acceptance rate / mean acceptance length</strong> — the only health metric that matters: a mean acceptance length of 2.5~3+ means real gains; near 1 means every draft gets rejected and you're paying for nothing. (Field names drift across versions; check the <a class="ref" href="https://docs.vllm.ai/en/latest/features/spec_decode.html">official docs</a>.)</p>
+    <div class="callout red">
+      <p class="co-title">When NOT to use speculative decoding</p>
+      <p>"Verification is nearly free" assumes decode is memory-bound (the left half of Chapter 1's roofline). <strong>At high concurrency the bandwidth is already saturated</strong>, the extra verification FLOPs are no longer free, and speculation steals throughput instead. Rule of thumb: low-QPS latency-sensitive workloads (code completion, chat assistants) gain the most; throughput-oriented offline batching mostly shouldn't bother. That's why it's a switch, not a default.</p>
+    </div>
+
+    <h2 id="c4-2"><span class="hnum">4.2</span>Quantization: formats, kernels, selection</h2>
+    <h3><span class="h3num">4.2.1</span>First, separate the three targets</h3>
+    <p>"Quantization" in inference is really three independent things with different payoff mechanisms, and they stack:</p>
+    <ul>
+      <li><strong>Weight quantization (W)</strong>: 16-bit → 8/4-bit, weights shrink 2~4×. Since decode is dominated by moving weights, <strong>fewer bytes = faster steps</strong>; at small batch, W4 models often decode nearly 2× faster — and the freed memory becomes KV cache.</li>
+      <li><strong>Activation quantization (A)</strong>: matmul inputs drop precision too, unlocking the FP8/INT8 tensor cores' <strong>2× compute</strong> — the key to speeding up the compute-bound region (prefill / large batch). The hard part is activation outliers.</li>
+      <li><strong>KV-cache quantization</strong>: <code>--kv-cache-dtype fp8</code> — capacity doubles → concurrency doubles; with long contexts it also halves attention's memory traffic (the ledger from §1.4's deep dive).</li>
+    </ul>
+    <h3><span class="h3num">4.2.2</span>What each mainstream format does</h3>
+    <div class="table-scroll">
+      <table>
+        <thead><tr><th>Format</th><th>Bits</th><th>Core idea</th><th>Best for</th></tr></thead>
+        <tbody>
+          <tr><td><a class="ref" href="https://arxiv.org/abs/2210.17323">GPTQ</a></td><td>W4A16</td><td>layer-wise greedy quantization with second-order (Hessian) error compensation; needs calibration data</td><td>the veteran 4-bit; broadest ecosystem</td></tr>
+          <tr><td><a class="ref" href="https://arxiv.org/abs/2306.00978">AWQ</a></td><td>W4A16</td><td>~1% of "salient" channels decide accuracy; protect them with activation-aware per-channel scaling</td><td>4-bit first choice; stable accuracy, light calibration</td></tr>
+          <tr><td>FP8</td><td>W8A8</td><td>E4M3 floating point — wide dynamic range shrugs off outliers; native on Hopper+</td><td>the default throughput choice on H100+; nearly lossless</td></tr>
+          <tr><td><a class="ref" href="https://arxiv.org/abs/2211.10438">SmoothQuant</a></td><td>W8A8 INT8</td><td>migrate activation outlier magnitude into the weights to flatten both sides for INT8</td><td>8-bit on pre-FP8 hardware (Ampere)</td></tr>
+          <tr><td>NVFP4 / MXFP4</td><td>W4A4</td><td>micro-scaling block formats (one scale per 16/32 values), native on Blackwell</td><td>the new frontier on B-series GPUs</td></tr>
+          <tr><td>bitsandbytes / GGUF</td><td>W4~W8</td><td>on-the-fly quantization / llama.cpp-ecosystem format</td><td>quick experiments; production prefers pre-quantized checkpoints</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p>Workflow: quantize with vLLM's own <a class="ref" href="https://github.com/vllm-project/llm-compressor">llm-compressor</a> (or download ready-made quantized checkpoints on HuggingFace, e.g. the RedHatAI FP8 series); vLLM <strong>auto-detects</strong> the checkpoint's quantization config and picks matching kernels — W4A16 matmuls run on <strong>Marlin / Machete</strong>-class mixed-precision GEMM kernels that fuse dequantization into the matmul pipeline, which is what makes 4-bit actually fast.</p>
+    <details class="deep">
+      <summary>Deep dive: each format's math in one line + why Marlin is fast</summary>
+      <div class="deep-body">
+        <p><strong>GPTQ</strong>: descended from Optimal Brain Quantization — quantize weight columns one by one, and after each column use the Hessian inverse (estimated from calibration activations) to <strong>compensate the rounding error onto not-yet-quantized columns</strong>, minimizing layer-output error rather than weight error. Group size 128 = one scale per 128 weights.</p>
+        <p><strong>AWQ</strong>: never changes weight values — it finds per-channel scales s: channels with large activations matter most (salient), so multiply their weights by s (more effective bits after quantization) and divide activations by s to cancel; s is grid-searched to minimize layer-output error. Forward passes only, no backprop — lighter calibration than GPTQ.</p>
+        <p><strong>SmoothQuant</strong>: W8A8's pain is activation outliers (single channels 100× larger). Apply the identity Y = (X/s)(s·W): dividing activations by s flattens outliers, multiplying weights by s absorbs them — shifting difficulty from "hard-to-quantize activations" to "easy-to-quantize weights" so both fit INT8 comfortably.</p>
+        <p><strong>FP8</strong>: E4M3 (4 exponent bits) spans ±448 — the floating exponent absorbs outliers naturally, so per-tensor static scales for weights plus per-token dynamic scales for activations suffice, with almost no calibration — hence "plug-and-play, nearly lossless". E5M2 trades precision for range, mainly for gradients (training) and some KV-cache uses.</p>
+        <p><strong>Marlin / Machete</strong>: no hardware multiplies INT4×FP16 directly, so you must dequantize before the matmul. The naive route (dequantize to memory, then GEMM) is slower than FP16! Marlin folds dequantization into the GEMM pipeline — INT4 weights stay packed in memory, expand to FP16 in registers the moment they load, and feed the Tensor Cores immediately: 4-bit memory traffic, FP16 compute, both wins at once. Machete is its Hopper-generation rewrite (TMA, etc.).</p>
+      </div>
+    </details>
+    <h3><span class="h3num">4.2.3</span>Selection intuition and acceptance testing</h3>
+    <ul>
+      <li>Model doesn't fit one GPU / minimizing latency → <strong>AWQ / GPTQ (W4A16)</strong>;</li>
+      <li>Hopper+ hardware, balancing throughput and accuracy → <strong>FP8</strong> (the de-facto serving standard);</li>
+      <li>Long-context high concurrency → stack <strong>KV-cache FP8</strong>;</li>
+      <li>Don't accept on perplexity alone: run task metrics with lm-eval plus a hand-check on real business samples, focusing on <strong>format adherence and long-output stability</strong> — that's where quantization actually bites, and leaderboards won't show it.</li>
+    </ul>
+
+    <h2 id="c4-3"><span class="hnum">4.3</span>The attention-kernel ecosystem</h2>
+    <h3><span class="h3num">4.3.1</span>FlashAttention: the softmax that never lands</h3>
+    <p>Naive attention writes the full T×T score matrix <code>S = QKᵀ</code> to HBM, reads it back for softmax, then again to multiply by V — for long sequences this intermediate traffic is O(T²), dwarfing Q/K/V themselves. <a class="ref" href="https://arxiv.org/abs/2205.14135">FlashAttention</a>'s answer: tile Q/K/V into blocks that fit in on-chip SRAM and compute with an <strong>online softmax</strong> (maintaining running max and normalizer as you scan), finishing each tile entirely on-chip — <strong>the T×T matrix never exists</strong>. It's the textbook case of IO-aware algorithm design: not fewer FLOPs, just fewer HBM round-trips — striking exactly where §1.4's roofline says it hurts. <a class="ref" href="https://arxiv.org/abs/2307.08691">FA2</a> improved parallel partitioning and non-matmul overhead; <a class="ref" href="https://arxiv.org/abs/2407.08608">FA3</a> targets Hopper with warp specialization, TMA async copies, and FP8.</p>
+    <details class="deep">
+      <summary>Deep dive: online softmax in three lines, and FA's tiled loop</summary>
+      <div class="deep-body">
+        <p>Softmax's problem: the denominator needs <strong>all</strong> the scores — exp(sᵢ)/Σexp(sⱼ), with a global max m subtracted for numerical stability. Online softmax shows you can patch as you go: keep a running max m and partial sum l; when a new tile brings a larger m', multiply the accumulated l and output by exp(m−m') to "recant", then add the new tile's contribution. Attention becomes a single-pass loop:</p>
+        <pre class="code"><code><span class="cm"># each Q tile stays resident in SRAM; K/V tiles stream through</span>
+<span class="kw">for</span> (K_j, V_j) <span class="kw">in</span> tiles:
+    S = Q_tile @ K_j.T                <span class="cm"># small score tile, lives only in SRAM</span>
+    m_new = max(m, rowmax(S))
+    P = exp(S - m_new)                <span class="cm"># this tile's unnormalized probs</span>
+    O = O * exp(m - m_new) + P @ V_j  <span class="cm"># old output "recants" + new tile joins</span>
+    l = l * exp(m - m_new) + rowsum(P); m = m_new
+O = O / l                             <span class="cm"># normalize once at the end</span></code></pre>
+        <p>The T×T matrix never touches HBM — traffic drops from O(T²) to O(T²·d/SRAM), often a 5~10× attention speedup at length. Counterintuitively, FLOPs actually <strong>increase</strong> (the exponential corrections are recomputed) — but FLOPs are cheap and bytes are expensive: roofline thinking in its purest form. PagedAttention is orthogonal: K/V already stream in tiles, so "fetch tiles via the page table" composes naturally — which is why the two combine.</p>
+      </div>
+    </details>
+    <h3><span class="h3num">4.3.2</span>How vLLM picks a backend</h3>
+    <p>vLLM abstracts "which kernel computes attention" as a pluggable <strong>attention backend</strong>, chosen automatically by hardware and model, or forced via <code>VLLM_ATTENTION_BACKEND</code>:</p>
+    <ul>
+      <li><strong>FlashAttention 2/3</strong>: the default on NVIDIA, native paged-KV and variable-length batches;</li>
+      <li><strong>FlashInfer</strong>: a kernel library specialized for <strong>serving</strong> — paged KV, grouped-query shapes, tree verification for speculative decoding; often faster in those regimes, and some new features (e.g. fused sampling) land here first;</li>
+      <li><strong>Triton implementations</strong>: the fallback written in OpenAI Triton, keeping ROCm and other platforms covered;</li>
+      <li><strong>FlashMLA and friends</strong>: MLA's latent layout (§1.2.3) differs from standard attention; DeepSeek open-sourced dedicated kernels.</li>
+    </ul>
+    <p>Study advice: don't read kernel source yet — run one experiment instead: benchmark the same workload while switching backends, and internalize that "the kernel is also a variable"; Chapter 5 shows how they plug into the execution flow in <code>v1/attention/backends/</code>.</p>
+
+    <h2 id="c4-4"><span class="hnum">4.4</span>CUDA Graphs and torch.compile</h2>
+    <h3><span class="h3num">4.4.1</span>CPU overhead: the overlooked third bottleneck</h3>
+    <p>A decode step launches hundreds of kernels at ~5–10 microseconds of CPU cost each; at small batch each kernel computes for only tens of microseconds — <strong>the CPU can't issue as fast as the GPU consumes</strong>, and the GPU waits for instructions rather than data. That's the third bottleneck: launch-bound. <strong>CUDA Graphs</strong> fix it by "recording" a whole step's kernel sequence into a graph, then "replaying" it each step with one launch.</p>
+    <p>V1 defaults to <strong>piecewise CUDA Graphs</strong>: the dense segments between attentions are captured, while attention itself runs outside the graph (paged addressing and variable batches make its shapes hard to freeze); regular pure-decode batches also support full-graph mode. The <code>Capturing CUDA graphs</code> lines at startup are the pre-recording across batch sizes; <code>--enforce-eager</code> turns it all off — compare ITL and you've measured the CPU overhead directly.</p>
+    <details class="deep">
+      <summary>Deep dive: the mechanics of capture and replay</summary>
+      <div class="deep-body">
+        <p><strong>Capture</strong>: a CUDA Graph records "the kernel sequence + the memory addresses it reads/writes", so captured code must use <strong>static buffers at fixed addresses</strong> — vLLM pre-allocates persistent tensors for token ids, positions, block tables, etc., copying fresh data in each step so replays read the same addresses. <strong>Shapes must be fixed too</strong>: at startup a graph is recorded per preset batch size (1, 2, 4, 8… 512), and at runtime the real batch is <strong>padded</strong> up to the nearest bucket — a little padding waste buys away hundreds of launches, a sure win at small batch.</p>
+        <p><strong>Why attention resists capture</strong>: sequence lengths and page tables change every step, so the kernel's grid shape and memory pattern vary — freeze them and you compute wrong. The piecewise scheme cuts the model at attention boundaries: attention runs eager between replayed segments, killing ~90% of the CPU cost with no flexibility lost. For uniform decode batches vLLM also offers full-graph mode (attention included, using kernels that tolerate dynamic seq_len), shaving the rest. The price: tens of MB of memory per graph and extra tens of seconds at startup — the trade behind those two log lines.</p>
+      </div>
+    </details>
+    <h3><span class="h3num">4.4.2</span>torch.compile: the custom-kernel production line</h3>
+    <p>V1's model execution goes through <code>torch.compile</code> (Inductor backend) by default: automatic operator fusion (RMSNorm+quant, SiLU+mul, …) and hardware-specialized codegen — optimizations that once required hand-written CUDA now come off a production line. The "compiling" wait at startup is this; artifacts cache under <code>~/.cache/vllm</code> so second launches skip it. Control with <code>-O0</code>…<code>-O3</code>; when debugging crashes or numerical issues, drop to <code>-O0</code> / <code>--enforce-eager</code> first to rule the compiler out — the most-used triage switch in practice. The vLLM team's <a class="ref" href="https://blog.vllm.ai/2025/08/20/torch-compile.html">torch.compile integration post</a> is worth a read.</p>
+
+    <div class="notes" data-notes="c4">
+      <p class="cl-title">Chapter 4 · My notes</p>
+      <textarea placeholder="Your takeaways, questions, experiment data… auto-saved in this browser; export everything as Markdown from the sidebar."></textarea>
+    </div>
+
+    <div class="checklist" data-stage="c4">
+      <p class="cl-title">Chapter 4 · Checklist</p>
+      <label class="check-item"><input type="checkbox"><span>Can derive why speculative decoding is lossless and relate acceptance rate to expected gain</span></label>
+      <label class="check-item"><input type="checkbox"><span>Can explain the five drafter schools, what vLLM V1 supports, and where each fits</span></label>
+      <label class="check-item"><input type="checkbox"><span>Can separate W / A / KV quantization payoffs and pick formats for two scenarios</span></label>
+      <label class="check-item"><input type="checkbox"><span>Can explain how online softmax saves HBM round-trips in FlashAttention</span></label>
+      <label class="check-item"><input type="checkbox"><span>Ran the --enforce-eager comparison and can explain which bottleneck CUDA Graphs fix</span></label>
+    </div>
+
+    <div class="pager">
+      <button data-goto="c3"><small>← 0x03</small>Ch. 3 · Memory &amp; Scheduling</button>
+      <button class="next" data-goto="c5"><small>0x05 →</small>Ch. 5 · Source Deep Dive</button>
+    </div>
+  </div>
+</section>

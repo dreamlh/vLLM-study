@@ -1,0 +1,116 @@
+<!-- ================================================================
+     0x03 第 3 章 · 编译与运行时
+================================================================ -->
+<section class="stage" id="c3">
+  <header class="stage-head">
+    <div class="wrap">
+      <p class="eyebrow">Chapter 3 · 0x03 · Compile &amp; Runtime</p>
+      <h1>编译与运行时：赛马、融合与 in-flight batching</h1>
+      <div class="stage-meta">
+        <span>建议时长 <b>1 周</b></span>
+        <span>产出 <b>能讲清构建管线四步与 tactic 调优的原理</b></span>
+      </div>
+    </div>
+  </header>
+
+  <div class="wrap">
+    <div class="toc">
+      <p class="toc-title">本章内容</p>
+      <ol>
+        <li><a href="#c3-1"><span class="tno">3.1</span>构建管线：从模型定义到 engine</a></li>
+        <li><a href="#c3-2"><span class="tno">3.2</span>tactic 调优：让 kernel 赛马</a></li>
+        <li><a href="#c3-3"><span class="tno">3.3</span>plugin：编译器画不出的图</a></li>
+        <li><a href="#c3-4"><span class="tno">3.4</span>运行时：in-flight batching 与老朋友们</a></li>
+      </ol>
+    </div>
+
+    <p class="lead">本章拆开编译派的心脏。即便你日常只用 PyTorch 后端，理解这套机制也有两重价值：engine 流程仍是极限性能的天花板参照；而 tactic 调优的思想（<strong>实测胜过启发式</strong>）正在被所有引擎以各种形式吸收。</p>
+
+    <h2 id="c3-1"><span class="hnum">3.1</span>构建管线：从模型定义到 engine</h2>
+    <div class="fig">
+      <svg viewBox="0 0 680 210" role="img" aria-label="TensorRT-LLM 构建管线四步">
+        <rect x="10" y="40" width="140" height="70" rx="10" class="svg-box"/>
+        <text x="80" y="68" text-anchor="middle" class="svg-label" font-size="12.5">① 模型定义</text>
+        <text x="80" y="88" text-anchor="middle" class="svg-small">网络图 + 权重</text>
+        <rect x="180" y="40" width="140" height="70" rx="10" class="svg-box"/>
+        <text x="250" y="62" text-anchor="middle" class="svg-label" font-size="12.5">② 图优化</text>
+        <text x="250" y="82" text-anchor="middle" class="svg-small">算子融合 · 常量折叠</text>
+        <text x="250" y="97" text-anchor="middle" class="svg-small">内存布局规划</text>
+        <rect x="350" y="40" width="140" height="70" rx="10" fill="var(--gold)" opacity=".85"/>
+        <text x="420" y="62" text-anchor="middle" class="svg-label" fill="#1A1205" font-size="12.5">③ tactic 调优</text>
+        <text x="420" y="82" text-anchor="middle" class="svg-small" fill="#1A1205">逐算子逐形状</text>
+        <text x="420" y="97" text-anchor="middle" class="svg-small" fill="#1A1205">在目标卡上实测</text>
+        <rect x="520" y="40" width="140" height="70" rx="10" class="svg-box"/>
+        <text x="590" y="62" text-anchor="middle" class="svg-label" font-size="12.5">④ 序列化 engine</text>
+        <text x="590" y="82" text-anchor="middle" class="svg-small">执行计划 + 权重</text>
+        <text x="590" y="97" text-anchor="middle" class="svg-small">绑定 GPU 型号</text>
+        <path class="svg-arrow" d="M152 75 L 176 75"/><polygon points="176,71 184,75 176,79" fill="var(--muted)"/>
+        <path class="svg-arrow" d="M322 75 L 346 75"/><polygon points="346,71 354,75 346,79" fill="var(--muted)"/>
+        <path class="svg-arrow" d="M492 75 L 516 75"/><polygon points="516,71 524,75 516,79" fill="var(--muted)"/>
+        <text x="10" y="146" class="svg-small">· 融合示例：LayerNorm+GEMM+bias+激活 → 一个 kernel，中间结果不落显存（同 FlashAttention 哲学）</text>
+        <text x="10" y="168" class="svg-small">· 布局规划：整图可见才能全局决定每个张量的内存排布与缓冲区复用 —— 运行时引擎做不到的部分</text>
+        <text x="10" y="190" class="svg-small">· engine 是「执行计划」：kernel 选择、启动参数、内存偏移全部定死 —— 运行时零决策开销，也零灵活性</text>
+      </svg>
+      <p class="fig-cap"><b>为什么必须在目标 GPU 上构建：</b>第 ③ 步的实测结果依赖具体硬件（SM 数量、显存带宽、cache 大小），A100 上选出的冠军在 H100 上未必赢——engine 因此不可跨型号移植。这也是「构建配置即上限」的根源：tactic 是按 <code>max_*</code> 声明的形状范围分档调优的。</p>
+    </div>
+
+    <h2 id="c3-2"><span class="hnum">3.2</span>tactic 调优：让 kernel 赛马</h2>
+    <p>一个 GEMM 在 GPU 上有几十种实现：cuBLAS 的通用版、CUTLASS 的各种 tile/stage 组合、针对特定形状的专用 kernel。启发式选择（按经验规则挑）常有 10%~30% 的误差；TensorRT 的做法简单粗暴——<strong>全部拉出来赛马，用秒表说话</strong>：</p>
+
+    <div class="demo">
+      <div class="demo-head">
+        <span class="demo-title">动画 · 一个 GEMM 形状的 tactic 赛马</span>
+        <div class="demo-controls">
+          <button class="btn primary" data-anim="tactic">播放</button>
+        </div>
+      </div>
+      <p class="demo-sub">构建期，编译器为形状 [batch=64, 4096×4096] 的 GEMM 逐个实测候选 kernel（条越短越快）。全部跑完后，冠军（金色）被写进 engine——运行时不再做任何选择。换一个形状档位，冠军可能易主，所以每档各赛各的。</p>
+      <div id="anim-tactic"></div>
+      <div class="legend">
+        <span><i style="background:var(--teal)"></i>实测中</span>
+        <span><i style="background:var(--gold)"></i>冠军 → 写入 engine</span>
+        <span><i style="background:var(--line)"></i>落选</span>
+      </div>
+    </div>
+
+    <details class="deep">
+      <summary>深入：赛马的代价与工程细节</summary>
+      <div class="deep-body">
+        <p><strong>构建时间从哪来</strong>：一个 LLM 有几百个算子 × 若干形状档位 × 每档几十个候选 × 每个候选要跑多次取稳定计时——乘起来就是那几十分钟。TensorRT 用 timing cache 缓解：同一形状的实测结果缓存复用，二次构建大幅加速。<strong>档位（optimization profile）</strong>：动态形状按 min/opt/max 声明范围，调优在 opt 点进行、保证 min~max 可用——范围声明得越窄，opt 点越准。<strong>与运行时派的和解</strong>：vLLM 的 CUDA Graph 按 batch 档位预录、FlashInfer 的 JIT 按形状编译 kernel，都是「提前为形状特化」的轻量版；TRT-LLM 的 PyTorch 后端反过来放弃全图赛马、只保留手工精选的 kernel 库——两边在中间点会师（第 1 章的判断在机制层的印证）。</p>
+      </div>
+    </details>
+
+    <h2 id="c3-3"><span class="hnum">3.3</span>plugin：编译器画不出的图</h2>
+    <p>编译器只会优化它认识的算子。attention 这种「带 online softmax 的融合怪」、MoE 路由这种「数据相关控制流」，图优化器既画不出也不敢动——TensorRT 的答案是 <strong>plugin 机制</strong>：把手写 CUDA kernel 包成黑盒算子插进图里，编译器负责其余部分的优化与衔接。TRT-LLM 本质上就是「<strong>一套 LLM 专用 plugin 全家桶</strong>」：attention plugin（分页 KV、FMHA）、GEMM/量化 plugin、通信 plugin（AllReduce）。讽刺而合理的是：<strong>性能最关键的部分恰恰全在编译器之外</strong>——这也解释了为什么 PyTorch 后端能「只带 kernel 库出走」而性能损失有限。</p>
+
+    <h2 id="c3-4"><span class="hnum">3.4</span>运行时：in-flight batching 与老朋友们</h2>
+    <p>运行时侧你会连续遇到老朋友，只是名字带着 NVIDIA 口音：</p>
+    <ul>
+      <li><strong>in-flight fused batching</strong> = continuous batching（<a class="xguide" href="vllm.html" data-guide="vllm" data-hash="#c3-3">vLLM §3.3</a>），FasterTransformer 时代就有的独立发明，请求逐 step 进出；</li>
+      <li><strong>paged KV cache</strong> = 分页显存（<a class="xguide" href="vllm.html" data-guide="vllm" data-hash="#c3-2">§3.2</a>），带 KV reuse（块哈希前缀复用）与跨请求共享；</li>
+      <li><strong>chunked context</strong> = chunked prefill（<a class="xguide" href="vllm.html" data-guide="vllm" data-hash="#c3-5">§3.5</a>）；</li>
+      <li><strong>capacity scheduler</strong>：调度器带两种守护策略——<code>GUARANTEED_NO_EVICT</code>（保守，绝不因显存抢占已admit的请求）与 <code>MAX_UTILIZATION</code>（激进，装得更满但可能抢占）——相当于把 vLLM 的抢占哲学做成了显式二选一；</li>
+      <li><strong>CUDA Graph</strong>：decode 按档重放（<a class="xguide" href="vllm.html" data-guide="vllm" data-hash="#c4-4">§4.4</a>），PyTorch 后端的主要提速手段之一。</li>
+    </ul>
+    <p>调度与显存管理的<strong>概念体系与 vLLM 完全同构</strong>——这正是「先学 vLLM 再学各家」路线的红利：到了 TRT-LLM 你只需要学名词映射表和二选一的策略开关。</p>
+
+    <div class="notes" data-notes="c3">
+      <p class="cl-title">第 3 章 · 我的笔记</p>
+      <textarea placeholder="记下你的理解、疑问、实验数据……内容自动保存在本机浏览器，可在左侧「导出笔记」一键导出为 Markdown。"></textarea>
+    </div>
+
+    <div class="checklist" data-stage="c3">
+      <p class="cl-title">第 3 章 · 完成清单</p>
+      <label class="check-item"><input type="checkbox"><span>能画出构建管线四步并说明每步做什么</span></label>
+      <label class="check-item"><input type="checkbox"><span>能解释 tactic 调优为什么必须在目标卡上做、engine 为什么不可移植</span></label>
+      <label class="check-item"><input type="checkbox"><span>能说出 timing cache 与 optimization profile 各解决什么问题</span></label>
+      <label class="check-item"><input type="checkbox"><span>能解释 plugin 机制存在的原因及其与 PyTorch 后端的关系</span></label>
+      <label class="check-item"><input type="checkbox"><span>能把 in-flight batching / KV reuse / chunked context 映射回 vLLM 概念</span></label>
+    </div>
+
+    <div class="pager">
+      <button data-goto="c2"><small>← 0x02</small>第 2 章 · 上手与两条流程</button>
+      <button class="next" data-goto="c4"><small>0x04 →</small>第 4 章 · 极限量化与加速</button>
+    </div>
+  </div>
+</section>

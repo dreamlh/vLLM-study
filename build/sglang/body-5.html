@@ -1,0 +1,177 @@
+<!-- ================================================================
+     0x05 第 5 章 · 源码结构
+================================================================ -->
+<section class="stage" id="c5">
+  <header class="stage-head">
+    <div class="wrap">
+      <p class="eyebrow">Chapter 5 · 0x05 · Source Dive</p>
+      <h1>源码结构：四进程与一棵树的实现</h1>
+      <div class="stage-meta">
+        <span>建议时长 <b>2~3 周</b></span>
+        <span>产出 <b>读完 radix_cache.py 并画出请求生命周期</b></span>
+      </div>
+    </div>
+  </header>
+
+  <div class="wrap">
+    <div class="toc">
+      <p class="toc-title">本章内容</p>
+      <ol>
+        <li><a href="#c5-1"><span class="tno">5.1</span>骨架：四个进程与 ZMQ 管道</a></li>
+        <li><a href="#c5-2"><span class="tno">5.2</span>主线：请求的一生（七站）</a></li>
+        <li><a href="#c5-3"><span class="tno">5.3</span>精读锚点：一棵树与两张表</a></li>
+        <li><a href="#c5-4"><span class="tno">5.4</span>目录地图与阅读方法</a></li>
+      </ol>
+    </div>
+
+    <p class="lead">读过 vLLM 源码的你会觉得 SGLang 格外亲切：同样的「CPU 重活与 GPU 忙循环隔离」，同样的自顶向下阅读法。差异集中在两处——<strong>调度进程按 TP rank 分布</strong>（而非单个 EngineCore），以及显存记账从「页表」换成了「树 + 两张池表」。</p>
+
+    <h2 id="c5-1"><span class="hnum">5.1</span>骨架：四个进程与 ZMQ 管道</h2>
+    <div class="fig">
+      <svg viewBox="0 0 680 290" role="img" aria-label="SGLang 四进程架构">
+        <rect x="8" y="34" width="200" height="110" rx="12" fill="none" stroke="var(--teal)" stroke-dasharray="5 4" opacity=".7"/>
+        <text x="20" y="24" class="svg-small" fill="var(--teal-ink)">进程 · TOKENIZER MANAGER</text>
+        <rect x="24" y="50" width="168" height="38" rx="8" class="svg-box"/>
+        <text x="36" y="74" class="svg-label" font-size="12.5">HTTP 入口 + tokenize</text>
+        <rect x="24" y="96" width="168" height="38" rx="8" class="svg-box"/>
+        <text x="36" y="112" class="svg-label" font-size="12.5">多模态预处理</text>
+        <text x="36" y="127" class="svg-small">tokenizer_manager.py</text>
+
+        <rect x="248" y="34" width="240" height="216" rx="12" fill="none" stroke="var(--gold)" stroke-dasharray="5 4" opacity=".8"/>
+        <text x="260" y="24" class="svg-small" fill="var(--gold-ink)">进程 · SCHEDULER（每 TP rank 一个）</text>
+        <rect x="264" y="50" width="208" height="44" rx="8" class="svg-box"/>
+        <text x="276" y="70" class="svg-label" font-size="12.5">事件循环 + overlap 调度</text>
+        <text x="276" y="86" class="svg-small">scheduler.py · schedule_policy.py</text>
+        <rect x="264" y="102" width="208" height="44" rx="8" class="svg-box"/>
+        <text x="276" y="122" class="svg-label" font-size="12.5">RadixCache + 两张池表</text>
+        <text x="276" y="138" class="svg-small">mem_cache/radix_cache.py</text>
+        <rect x="264" y="154" width="208" height="44" rx="8" class="svg-box"/>
+        <text x="276" y="174" class="svg-label" font-size="12.5">TpModelWorker → ModelRunner</text>
+        <text x="276" y="190" class="svg-small">model_executor/model_runner.py</text>
+        <rect x="264" y="206" width="208" height="34" rx="8" class="svg-box"/>
+        <text x="276" y="228" class="svg-label" font-size="12.5">forward → sampler → token id</text>
+
+        <rect x="528" y="34" width="144" height="110" rx="12" fill="none" stroke="var(--teal)" stroke-dasharray="5 4" opacity=".7"/>
+        <text x="540" y="24" class="svg-small" fill="var(--teal-ink)">进程 · DETOKENIZER</text>
+        <rect x="542" y="50" width="116" height="38" rx="8" class="svg-box"/>
+        <text x="554" y="74" class="svg-label" font-size="12.5">增量 detok</text>
+        <rect x="542" y="96" width="116" height="38" rx="8" class="svg-box"/>
+        <text x="554" y="120" class="svg-label" font-size="12.5">流式返回</text>
+
+        <path class="svg-arrow" d="M210 90 L 244 90"/>
+        <polygon points="244,86 252,90 244,94" fill="var(--muted)"/>
+        <path class="svg-arrow" d="M490 90 L 524 90"/>
+        <polygon points="524,86 532,90 524,94" fill="var(--muted)"/>
+        <path class="svg-arrow" d="M540 130 C 400 190, 260 240, 130 150"/>
+        <text x="216" y="80" class="svg-small">ZMQ</text>
+        <text x="500" y="80" class="svg-small">ZMQ</text>
+        <text x="10" y="268" class="svg-small">· 结果绕回 TokenizerManager 发给客户端 · DP 部署时最前面还有 Rust Router（cache-aware 分发）</text>
+      </svg>
+      <p class="fig-cap"><b>与 vLLM 两进程架构的映射：</b>TokenizerManager ≈ API 进程的前半，Detokenizer ≈ 后半（SGLang 拆得更碎）；Scheduler 进程 ≈ EngineCore——但注意它<strong>每个 TP rank 一份</strong>（调度逻辑在 rank 间同步执行），而 vLLM 是单 EngineCore 指挥多 Worker。管道同为 ZMQ。对照阅读：<a class="xguide" href="vllm.html" data-guide="vllm" data-hash="#c5-2">vLLM 指南 §5.2</a>。</p>
+    </div>
+
+    <h2 id="c5-2"><span class="hnum">5.2</span>主线：请求的一生（七站）</h2>
+    <div class="lifecycle">
+      <div class="lc-step teal">
+        <div class="lc-rail"><span class="lc-dot">1</span><span class="lc-line"></span></div>
+        <div class="lc-body">
+          <div class="lc-title">HTTP 入口 <code>entrypoints/http_server.py</code><span class="lc-proc">Tokenizer 进程</span></div>
+          <div class="lc-desc">FastAPI 路由（OpenAI 兼容 + 原生 /generate），套 chat template。</div>
+        </div>
+      </div>
+      <div class="lc-step teal">
+        <div class="lc-rail"><span class="lc-dot">2</span><span class="lc-line"></span></div>
+        <div class="lc-body">
+          <div class="lc-title">tokenize 与打包 <code>managers/tokenizer_manager.py</code><span class="lc-proc">Tokenizer 进程</span></div>
+          <div class="lc-desc">tokenize、构造 <code>TokenizedGenerateReqInput</code>，ZMQ 发往 Scheduler。</div>
+        </div>
+      </div>
+      <div class="lc-step">
+        <div class="lc-rail"><span class="lc-dot">3</span><span class="lc-line"></span></div>
+        <div class="lc-body">
+          <div class="lc-title">入场匹配 <code>managers/scheduler.py</code> + <code>radix_cache.match_prefix</code><span class="lc-proc">Scheduler 进程</span></div>
+          <div class="lc-desc">新请求立刻走树做最长前缀匹配：命中路径 <code>ref+1</code> 锁定、KV 位置接入 <code>req_to_token_pool</code>；剩余部分决定它的 prefill 工作量与 LPM 队列位置。</div>
+        </div>
+      </div>
+      <div class="lc-step">
+        <div class="lc-rail"><span class="lc-dot">4</span><span class="lc-line"></span></div>
+        <div class="lc-body">
+          <div class="lc-title">组批 <code>managers/schedule_batch.py</code> + <code>schedule_policy.py</code><span class="lc-proc">Scheduler 进程</span></div>
+          <div class="lc-desc">按 LPM 排序取请求组成 <code>ScheduleBatch</code>（prefill 批 / decode 批），显存预估受 conservativeness 调节；不够则逐出 ref=0 叶子，再不够则抢占。<strong>overlap 模式下这一切发生在 GPU 跑上一批的同时。</strong></div>
+        </div>
+      </div>
+      <div class="lc-step">
+        <div class="lc-rail"><span class="lc-dot">5</span><span class="lc-line"></span></div>
+        <div class="lc-body">
+          <div class="lc-title">执行 <code>model_executor/model_runner.py</code><span class="lc-proc">GPU</span></div>
+          <div class="lc-desc">ScheduleBatch → ForwardBatch（扁平化张量 + attention 元数据），FlashInfer/CUDA Graph 执行，采样出 token id（约束解码的 FSM 推进也在此）。</div>
+        </div>
+      </div>
+      <div class="lc-step">
+        <div class="lc-rail"><span class="lc-dot">6</span><span class="lc-line"></span></div>
+        <div class="lc-body">
+          <div class="lc-title">回填与完成 <code>scheduler.py: process_batch_result</code><span class="lc-proc">Scheduler 进程</span></div>
+          <div class="lc-desc">异步回填采样结果、判定完成；完成的请求把整段序列 <code>insert</code> 回 radix tree（供后人复用）、路径 <code>ref-1</code>。</div>
+        </div>
+      </div>
+      <div class="lc-step teal">
+        <div class="lc-rail"><span class="lc-dot">7</span></div>
+        <div class="lc-body">
+          <div class="lc-title">流式返回 <code>managers/detokenizer_manager.py</code><span class="lc-proc">Detokenizer 进程</span></div>
+          <div class="lc-desc">增量 detokenize，经 TokenizerManager 以 SSE 推给客户端。</div>
+        </div>
+      </div>
+    </div>
+
+    <h2 id="c5-3"><span class="hnum">5.3</span>精读锚点：一棵树与两张表</h2>
+    <p>两处最值得逐行读的代码（对应 vLLM 的 Scheduler + KVCacheManager 双精读）：</p>
+    <ul>
+      <li><strong><code>mem_cache/radix_cache.py</code></strong>（第 2 章的实现本体）：<code>TreeNode</code> 的字段（children 按首 token 索引、parent、key/value 区间、lock_ref、last_access_time）；<code>match_prefix</code> 的逐边比较与<strong>边中分裂</strong>（<code>_split_node</code>）；<code>evict</code> 用小根堆按访问时间取 ref=0 叶子。读完自测：手画「ABCD 在树中，插入 ABX」的分裂过程。</li>
+      <li><strong><code>managers/schedule_batch.py</code> + <code>schedule_policy.py</code></strong>：<code>Req</code> 与 <code>ScheduleBatch</code> 的状态字段；LPM 排序的实现（policy 里按 <code>prefix_len</code> 降序）；显存预估如何把「可逐出的缓存」算进可用额度——这是 conservativeness 旋钮的落点。</li>
+      <li><strong>两张池表</strong>（<code>mem_cache/memory_pool.py</code>）：<code>req_to_token_pool</code>（请求 → token 位置行）与 <code>token_to_kv_pool</code>（token 位置 → 各层 KV）。对照 vLLM：block table + 物理块池的角色分别由谁扮演？（答：前者 ≈ 页表但按 token 展开；后者 ≈ 块池但按 token 编址。）</li>
+    </ul>
+    <details class="deep">
+      <summary>深入：overlap 事件循环怎么读</summary>
+      <div class="deep-body">
+        <p><code>scheduler.py</code> 的主循环有普通与 overlap 两条路径。overlap 版的关键是<strong>两个在途 batch 的接力</strong>：当前迭代里，CPU 先 <code>process_batch_result(上一批)</code>（异步拿到上一批的采样结果、回填/判完成），再 <code>get_next_batch_to_run()</code>（组下一批），然后把下一批发给 GPU——GPU 与 CPU 手里各有一批，互不等待。读的时候盯三个问题：① 上一批的结果什么时候真正「落账」？② 一个请求「完成」的判定为什么要延迟一拍？③ radix insert 发生在哪一拍？把这三个时刻标到 3.1 节的时间线图上，overlap 就真懂了。</p>
+      </div>
+    </details>
+
+    <h2 id="c5-4"><span class="hnum">5.4</span>目录地图与阅读方法</h2>
+    <div class="table-scroll">
+      <table>
+        <thead><tr><th>路径（python/sglang/）</th><th>内容</th><th>精读优先级</th></tr></thead>
+        <tbody>
+          <tr><td><code>srt/managers/</code></td><td>四进程的三个：tokenizer/scheduler/detokenizer + 组批与策略</td><td>★★★</td></tr>
+          <tr><td><code>srt/mem_cache/</code></td><td>radix_cache、两张池表、HiCache 分层</td><td>★★★</td></tr>
+          <tr><td><code>srt/model_executor/</code></td><td>ForwardBatch 构建与模型执行</td><td>★★☆</td></tr>
+          <tr><td><code>srt/layers/</code> · <code>srt/models/</code></td><td>并行层与模型定义（与 vLLM 同构，读法同 <a class="xguide" href="vllm.html" data-guide="vllm" data-hash="#c5-7">§5.7</a>）</td><td>★★☆</td></tr>
+          <tr><td><code>srt/constrained/</code></td><td>压缩 FSM 与 jump-forward 实现</td><td>★★☆</td></tr>
+          <tr><td><code>srt/disaggregation/</code> · <code>srt/distributed/</code></td><td>PD 分离与并行通信</td><td>第 6 章</td></tr>
+          <tr><td><code>lang/</code></td><td>前端 DSL 解释器与 IR</td><td>★☆☆</td></tr>
+          <tr><td><code>sgl-router/</code>（仓库根）</td><td>Rust 实现的 cache-aware DP 路由</td><td>选读</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p>方法与 vLLM 完全同款：最小脚本 + 断点跟一条请求；<code>test/srt/</code> 的单测当行为文档；PR/issue 里搜设计讨论。入门顺序建议：<code>radix_cache.py</code>（500 行内、独立性强）→ 生命周期主线 → overlap 循环。路径以 v0.5 为准，对不上用 <code>git grep 类名</code>。</p>
+
+    <div class="notes" data-notes="c5">
+      <p class="cl-title">第 5 章 · 我的笔记</p>
+      <textarea placeholder="记下你的理解、疑问、实验数据……内容自动保存在本机浏览器，可在左侧「导出笔记」一键导出为 Markdown。"></textarea>
+    </div>
+
+    <div class="checklist" data-stage="c5">
+      <p class="cl-title">第 5 章 · 完成清单</p>
+      <label class="check-item"><input type="checkbox"><span>能画出四进程架构并映射到 vLLM 的两进程</span></label>
+      <label class="check-item"><input type="checkbox"><span>读完 radix_cache.py，手画过一次边分裂的前后状态</span></label>
+      <label class="check-item"><input type="checkbox"><span>能解释两张池表各自的职责及与 vLLM 页表/块池的对应</span></label>
+      <label class="check-item"><input type="checkbox"><span>在 overlap 循环里标出「回填/判完成/insert」三个时刻</span></label>
+      <label class="check-item"><input type="checkbox"><span>不看资料画出请求生命周期七站</span></label>
+    </div>
+
+    <div class="pager">
+      <button data-goto="c4"><small>← 0x04</small>第 4 章 · 前端 DSL</button>
+      <button class="next" data-goto="c6"><small>0x06 →</small>第 6 章 · 大规模与生态</button>
+    </div>
+  </div>
+</section>

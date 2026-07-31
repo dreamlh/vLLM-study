@@ -1,0 +1,129 @@
+<!-- ================================================================
+     0x05 第 5 章 · 进阶与生态
+================================================================ -->
+<section class="stage" id="c5">
+  <header class="stage-head">
+    <div class="wrap">
+      <p class="eyebrow">Chapter 5 · 0x05 · Beyond</p>
+      <h1>进阶与生态：从玩具到生产，以及何时收手</h1>
+      <div class="stage-meta">
+        <span>建议时长 <b>长期</b></span>
+        <span>产出 <b>能判断「llama.cpp 够不够」并拆开 Ollama 看过一次</b></span>
+      </div>
+    </div>
+  </header>
+
+  <div class="wrap">
+    <div class="toc">
+      <p class="toc-title">本章内容</p>
+      <ol>
+        <li><a href="#c5-1"><span class="tno">5.1</span>server 的完整武器库</a></li>
+        <li><a href="#c5-2"><span class="tno">5.2</span>何时不该用 llama.cpp</a></li>
+        <li><a href="#c5-3"><span class="tno">5.3</span>Ollama 内幕、源码与贡献</a></li>
+      </ol>
+    </div>
+
+    <p class="lead">llama-server 这几年从演示工具长成了功能完整的本地服务：并发、路由、多模态、嵌入、工具调用一应俱全。本章盘点这套武器库、划清它的能力边界，最后拆开 Ollama 看看壳与核的关系。</p>
+
+    <h2 id="c5-1"><span class="hnum">5.1</span>server 的完整武器库</h2>
+    <div class="table-scroll">
+      <table>
+        <thead><tr><th>能力</th><th>说明</th><th>服务端对照</th></tr></thead>
+        <tbody>
+          <tr><td>并发 slot（<code>-np</code>）</td><td>多请求 continuous batching + 前缀 KV 复用</td><td>vLLM §3.3 的微缩版</td></tr>
+          <tr><td>多模型路由模式</td><td>一个 server 按请求挂载/切换多个 GGUF</td><td>≈ 多模型网关的单机版</td></tr>
+          <tr><td>OpenAI + Anthropic 兼容路由</td><td>chat/completions 双协议、function calling</td><td>对接现有客户端零改造</td></tr>
+          <tr><td>嵌入与重排端点</td><td>embedding / rerank 模型同框架服务</td><td>本地 RAG 全链路不出机器</td></tr>
+          <tr><td>多模态（mtmd）</td><td>视觉模型 GGUF（LLaVA/Qwen-VL 系）</td><td>≈ vLLM §2.3.4 的端侧版</td></tr>
+          <tr><td>WebUI + MCP</td><td>自带聊天界面已是 MCP host——本地模型可调用 MCP 工具</td><td>端侧 agent 的最短路径</td></tr>
+          <tr><td>投机解码 / LoRA 热加载</td><td>draft 模型加速；GGUF LoRA 运行时挂载</td><td>同名概念的端侧实现</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p>一个值得体会的格局：这张表几乎是 vLLM 功能面的「单机镜像」——<strong>两个世界在功能上趋同，在规模假设上分道</strong>。学完四个指南再看这张表，每一行你都能说出背后的机制与出处。</p>
+
+    <h2 id="c5-2"><span class="hnum">5.2</span>何时不该用 llama.cpp</h2>
+    <div class="callout red">
+      <p class="co-title">诚实的边界</p>
+      <ul>
+        <li><strong>高并发服务</strong>：几十并发以上、要 SLO 保障——分页 KV、统一调度、抢占体系是服务端引擎的主场（<a class="xguide" href="vllm.html" data-guide="vllm" data-hash="#c3-1">vLLM 第 3 章</a>），llama.cpp 的 slot 模型撑不起来；</li>
+        <li><strong>多卡大模型</strong>：有 tensor split 但无真正的 TP/EP 通信优化，数百亿级以上多卡部署效率差距明显；</li>
+        <li><strong>吞吐经济学</strong>：数据中心按 token 算成本时，batch 化的服务端引擎每美元产出高一个量级。</li>
+      </ul>
+      <p style="margin-top:8px">口诀：<strong>个人与边缘用它，集群与生意用前三个</strong>——这不是能力高下，是 roofline 两端的分工（第 1 章）。</p>
+    </div>
+
+    <h2 id="c5-3"><span class="hnum">5.3</span>Ollama 内幕、源码与贡献</h2>
+    <ul>
+      <li><strong>Ollama = llama.cpp + 模型管理 + 常驻服务</strong>：Go 写的外壳负责模型仓库（<code>ollama pull</code> 的 registry）、Modelfile（模板/参数打包格式）、进程守护与 API；推理引擎就是内嵌的 llama.cpp/ggml。理解此关系后：Ollama 的性能问题去 llama.cpp 找答案，模型管理体验才是它自己的增值。</li>
+      <li><strong>源码地图</strong>：<code>ggml/</code>（张量库与各后端）、<code>src/llama.cpp</code> 本体（模型加载/图构建/KV 管理）、<code>tools/</code>（cli/server/quantize/perplexity 等工具）、<code>gguf-py/</code>（转换脚本）。C++ 但结构直白，<strong>从 <code>tools/main</code>（llama-cli 主循环）读起</strong>是社区公认的入门路径——一个文件看完 tokenize → 图执行 → 采样全流程。</li>
+      <li><strong>贡献文化</strong>：PR 驱动、CI 覆盖全平台矩阵；新量化类型、新后端、新模型架构是三大贡献热区。项目由 ggml.org 维持全职开发，治理仍是开放社区式——与 vLLM/SGLang 的基金会/实验室模式、TRT-LLM 的厂商模式构成三种开源形态的完整样本。</li>
+    </ul>
+
+    <div class="notes" data-notes="c5">
+      <p class="cl-title">第 5 章 · 我的笔记</p>
+      <textarea placeholder="记下你的理解、疑问、实验数据……内容自动保存在本机浏览器，可在左侧「导出笔记」一键导出为 Markdown。"></textarea>
+    </div>
+
+    <div class="checklist" data-stage="c5">
+      <p class="cl-title">第 5 章 · 完成清单</p>
+      <label class="check-item"><input type="checkbox"><span>用 llama-server 跑通并发、嵌入、语法约束中的至少两项</span></label>
+      <label class="check-item"><input type="checkbox"><span>能对三类场景给出「llama.cpp 够不够」的判断与理由</span></label>
+      <label class="check-item"><input type="checkbox"><span>能拆解 Ollama 的壳核关系（registry/Modelfile/引擎）</span></label>
+      <label class="check-item"><input type="checkbox"><span>读完 tools/main 的主循环，画出端侧版请求流程</span></label>
+      <label class="check-item"><input type="checkbox"><span>能说出三种开源治理形态的差异（社区/实验室/厂商）</span></label>
+    </div>
+
+    <div class="pager">
+      <button data-goto="c4"><small>← 0x04</small>第 4 章 · 运行机制</button>
+      <button class="next" data-goto="s-refs"><small>0x06 →</small>附录 · 资料清单</button>
+    </div>
+  </div>
+</section>
+
+<!-- ================================================================
+     0x06 附录 · 资料清单
+================================================================ -->
+<section class="stage" id="s-refs">
+  <header class="stage-head">
+    <div class="wrap">
+      <p class="eyebrow">Appendix · 0x06 · References</p>
+      <h1>资料清单</h1>
+      <div class="stage-meta"><span>★ 数量代表优先级 · 按章节排序</span></div>
+    </div>
+  </header>
+
+  <div class="wrap">
+    <h2 style="border-top:none; padding-top:0">文档与源码</h2>
+    <div class="table-scroll">
+      <table>
+        <thead><tr><th>资料</th><th>主题</th><th>章节</th><th>优先级</th></tr></thead>
+        <tbody>
+          <tr><td><a class="ref" href="https://github.com/ggml-org/llama.cpp">github.com/ggml-org/llama.cpp</a></td><td>源码、docs/ 目录、discussions（大量高质量技术贴）</td><td>全书</td><td>★★★</td></tr>
+          <tr><td><a class="ref" href="https://github.com/ggml-org/ggml/blob/master/docs/gguf.md">GGUF 规范</a></td><td>文件格式的权威定义</td><td>3</td><td>★★★</td></tr>
+          <tr><td><a class="ref" href="https://github.com/ggml-org/llama.cpp/pull/1684">k-quants PR (#1684)</a></td><td>K-quant 超块设计的原始讨论——传奇 PR 本体</td><td>3</td><td>★★☆</td></tr>
+          <tr><td><a class="ref" href="https://github.com/ggml-org/llama.cpp/tree/master/tools/server">llama-server 文档</a></td><td>server 全部端点与参数</td><td>5</td><td>★★☆</td></tr>
+          <tr><td><a class="ref" href="https://github.com/ggml-org/ggml">ggml 仓库</a></td><td>张量库与后端抽象</td><td>4</td><td>★☆☆</td></tr>
+          <tr><td><a class="ref" href="https://github.com/ollama/ollama">Ollama 源码</a></td><td>壳与核关系的实证阅读</td><td>5</td><td>★☆☆</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h2>与其他指南共用的基础</h2>
+    <p>推理物理、量化算法谱系、continuous batching、投机原理——见 <a class="xguide" href="vllm.html" data-guide="vllm">vLLM 指南</a>。学习闭环建议：本指南学完后重读 vLLM §1.4（roofline）——从端侧回望，「batch 是唯一杠杆」这句话会有全新的重量。</p>
+
+    <h2>术语表</h2>
+    <p>正文里带<span class="term" data-tip="就像这样——鼠标悬停（或点击）即可看到解释。">虚线下划线</span>的词可悬停查看解释；此处为本指南新增术语。</p>
+    <div id="glossary"></div>
+
+    <div class="callout">
+      <p class="co-title">保持更新的姿势</p>
+      <p>llama.cpp 是滚动开发（按 build 号，无大版本仪式感），跟进方式独特：<strong>盯 PR 和 discussions 而非 release notes</strong>——新量化类型、新后端、性能大改都以 PR 讨论串形式先出现。GGUF 格式与量化谱系是最稳定的知识层。</p>
+    </div>
+
+    <div class="pager">
+      <button data-goto="c5"><small>← 0x05</small>第 5 章 · 进阶与生态</button>
+      <button class="next" data-goto="s-home"><small>0x00 →</small>回到导览</button>
+    </div>
+  </div>
+</section>

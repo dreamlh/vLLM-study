@@ -1,0 +1,2195 @@
+<title>llama.cpp 学习指南 · 你笔记本上的推理引擎</title>
+<style>
+  :root {
+    --paper: #F5F7FA;
+    --card: #FFFFFF;
+    --ink: #16283C;
+    --muted: #5C6C7E;
+    --line: #D9E0E8;
+    --gold: #E8A020;
+    --gold-ink: #8A5B00;
+    --gold-soft: #F8E8C8;
+    --teal: #2C7F9E;
+    --teal-ink: #1E657F;
+    --teal-soft: #D8EAF2;
+    --purple: #8E6BC0;
+    --green: #3F9467;
+    --red: #C25450;
+    --code-bg: #0F1B2A;
+    --code-ink: #D5E0EC;
+    --code-comment: #7A93AC;
+    --code-str: #F0C674;
+    --code-kw: #7CC7E8;
+    --shadow: 0 1px 2px rgba(22, 40, 60, .06), 0 8px 24px rgba(22, 40, 60, .07);
+    --font-display: "Futura", "Avenir Next", "Trebuchet MS", "PingFang SC", "Hiragino Sans GB", sans-serif;
+    --font-body: -apple-system, BlinkMacSystemFont, "Segoe UI", "Helvetica Neue", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+    --font-mono: ui-monospace, "SF Mono", "SFMono-Regular", Menlo, Consolas, "Liberation Mono", monospace;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --paper: #0B141F;
+      --card: #12202E;
+      --ink: #DCE6F1;
+      --muted: #8DA0B4;
+      --line: #24384C;
+      --gold: #F0B23C;
+      --gold-ink: #F2C264;
+      --gold-soft: #3A2F14;
+      --teal: #4FA8CE;
+      --teal-ink: #7CC7E8;
+      --teal-soft: #12303E;
+      --purple: #A98BD6;
+      --green: #5BAE7F;
+      --red: #D4766F;
+      --code-bg: #0D1826;
+      --shadow: 0 1px 2px rgba(0, 0, 0, .3), 0 8px 24px rgba(0, 0, 0, .35);
+    }
+  }
+  :root[data-theme="light"] {
+    --paper: #F5F7FA;
+    --card: #FFFFFF;
+    --ink: #16283C;
+    --muted: #5C6C7E;
+    --line: #D9E0E8;
+    --gold: #E8A020;
+    --gold-ink: #8A5B00;
+    --gold-soft: #F8E8C8;
+    --teal: #2C7F9E;
+    --teal-ink: #1E657F;
+    --teal-soft: #D8EAF2;
+    --purple: #8E6BC0;
+    --green: #3F9467;
+    --red: #C25450;
+    --code-bg: #0F1B2A;
+    --shadow: 0 1px 2px rgba(22, 40, 60, .06), 0 8px 24px rgba(22, 40, 60, .07);
+  }
+  :root[data-theme="dark"] {
+    --paper: #0B141F;
+    --card: #12202E;
+    --ink: #DCE6F1;
+    --muted: #8DA0B4;
+    --line: #24384C;
+    --gold: #F0B23C;
+    --gold-ink: #F2C264;
+    --gold-soft: #3A2F14;
+    --teal: #4FA8CE;
+    --teal-ink: #7CC7E8;
+    --teal-soft: #12303E;
+    --purple: #A98BD6;
+    --green: #5BAE7F;
+    --red: #D4766F;
+    --code-bg: #0D1826;
+    --shadow: 0 1px 2px rgba(0, 0, 0, .3), 0 8px 24px rgba(0, 0, 0, .35);
+  }
+
+  * { box-sizing: border-box; }
+  html { scroll-behavior: smooth; }
+  body {
+    margin: 0;
+    background: var(--paper);
+    color: var(--ink);
+    font-family: var(--font-body);
+    font-size: 16px;
+    line-height: 1.85;
+    -webkit-font-smoothing: antialiased;
+  }
+  a { color: var(--teal-ink); text-decoration: none; }
+  a:hover { text-decoration: underline; }
+  a:focus-visible, button:focus-visible, input:focus-visible, select:focus-visible, summary:focus-visible {
+    outline: 2px solid var(--gold);
+    outline-offset: 2px;
+    border-radius: 2px;
+  }
+  ::selection { background: var(--gold-soft); }
+
+  /* ============ 布局骨架 ============ */
+  .shell { display: grid; grid-template-columns: 264px minmax(0, 1fr); min-height: 100vh; }
+  .rail {
+    position: sticky; top: 0; height: 100vh; overflow-y: auto;
+    border-right: 1px solid var(--line);
+    padding: 28px 18px 18px;
+    display: flex; flex-direction: column; gap: 4px;
+    background: var(--paper);
+  }
+  .rail-logo {
+    font-family: var(--font-mono);
+    font-size: 13px; letter-spacing: .08em;
+    color: var(--muted);
+    padding: 0 10px 14px;
+  }
+  .rail-logo b { color: var(--ink); font-weight: 700; }
+  .rail-logo .dot { color: var(--gold); }
+  .nav-item {
+    display: grid; grid-template-columns: 44px 1fr; align-items: center; gap: 10px;
+    padding: 8px 10px; border-radius: 8px; border: none; background: none;
+    font: inherit; color: var(--muted); text-align: left; cursor: pointer;
+    width: 100%;
+  }
+  .nav-item:hover { background: var(--card); color: var(--ink); }
+  .nav-item.active { background: var(--card); color: var(--ink); box-shadow: var(--shadow); }
+  .nav-addr {
+    font-family: var(--font-mono); font-size: 11.5px; letter-spacing: .04em;
+    color: var(--muted);
+  }
+  .nav-item.active .nav-addr { color: var(--gold-ink); }
+  .nav-label { font-size: 13.5px; font-weight: 500; line-height: 1.35; }
+  .nav-blocks { display: flex; gap: 3px; margin-top: 4px; }
+  .nav-blocks i {
+    width: 8px; height: 8px; border-radius: 2px;
+    background: var(--line); display: inline-block;
+  }
+  .nav-blocks i.done { background: var(--gold); }
+  .theme-seg {
+    display: flex; margin: 14px 10px 0;
+    border: 1px solid var(--line); border-radius: 8px; overflow: hidden;
+  }
+  .theme-seg button {
+    flex: 1; font: inherit; font-size: 12px; padding: 5px 0;
+    background: none; border: none; color: var(--muted); cursor: pointer;
+  }
+  .theme-seg button + button { border-left: 1px solid var(--line); }
+  .theme-seg button.on { background: var(--card); color: var(--ink); font-weight: 600; }
+  .rail-foot {
+    margin-top: auto; padding: 14px 10px 4px;
+    border-top: 1px solid var(--line);
+    font-size: 12.5px; color: var(--muted); line-height: 1.6;
+  }
+  .rail-foot .total { font-family: var(--font-mono); color: var(--gold-ink); }
+
+  main { min-width: 0; }
+  .stage { display: none; padding: 0 0 80px; }
+  .stage.active { display: block; }
+  .wrap { max-width: 48rem; margin-inline: auto; padding-inline: 28px; }
+  .wide { max-width: 64rem; margin-inline: auto; padding-inline: 28px; }
+
+  /* ============ 章节头部 ============ */
+  .stage-head {
+    border-bottom: 1px solid var(--line);
+    padding: 52px 0 34px;
+    margin-bottom: 36px;
+    position: relative;
+  }
+  .stage-head::before {
+    content: ""; position: absolute; inset: 0;
+    background:
+      repeating-linear-gradient(0deg, transparent 0 23px, var(--line) 23px 24px),
+      repeating-linear-gradient(90deg, transparent 0 23px, var(--line) 23px 24px);
+    opacity: .35; pointer-events: none;
+    -webkit-mask-image: linear-gradient(105deg, transparent 42%, #000 82%);
+    mask-image: linear-gradient(105deg, transparent 42%, #000 82%);
+  }
+  .eyebrow {
+    font-family: var(--font-mono); font-size: 12.5px; letter-spacing: .14em;
+    text-transform: uppercase; color: var(--gold-ink); margin: 0 0 10px;
+  }
+  .stage-head h1 {
+    font-family: var(--font-display);
+    font-size: clamp(26px, 4vw, 38px); font-weight: 700;
+    letter-spacing: .01em; line-height: 1.25;
+    margin: 0 0 12px; text-wrap: balance;
+  }
+  .stage-meta {
+    display: flex; flex-wrap: wrap; gap: 8px 22px;
+    font-size: 13.5px; color: var(--muted);
+  }
+  .stage-meta b { color: var(--ink); font-weight: 600; }
+
+  /* 章节目录 */
+  .toc {
+    background: var(--card); border: 1px solid var(--line); border-radius: 12px;
+    padding: 18px 22px; margin: 0 0 34px; box-shadow: var(--shadow);
+  }
+  .toc-title {
+    font-family: var(--font-mono); font-size: 12px; letter-spacing: .12em;
+    text-transform: uppercase; color: var(--gold-ink); margin: 0 0 10px;
+  }
+  .toc ol { margin: 0; padding: 0; list-style: none; columns: 2; column-gap: 28px; }
+  .toc li { margin: 0 0 7px; break-inside: avoid; font-size: 14.5px; line-height: 1.5; }
+  .toc a { color: var(--ink); display: flex; gap: 10px; }
+  .toc a:hover { color: var(--teal-ink); text-decoration: none; }
+  .toc .tno { font-family: var(--font-mono); font-size: 12px; color: var(--gold-ink); flex: none; padding-top: 2px; }
+  @media (max-width: 700px) { .toc ol { columns: 1; } }
+
+  /* ============ 正文排版 ============ */
+  h2 {
+    font-family: var(--font-display); font-size: 23px; font-weight: 700;
+    margin: 54px 0 14px; line-height: 1.35; text-wrap: balance;
+    scroll-margin-top: 24px;
+    padding-top: 18px; border-top: 1px solid var(--line);
+  }
+  h2:first-of-type { border-top: none; padding-top: 0; }
+  h2 .hnum {
+    font-family: var(--font-mono); font-size: 14px; font-weight: 500;
+    color: var(--gold-ink); margin-right: 10px; letter-spacing: .05em;
+  }
+  h3 { font-size: 17.5px; font-weight: 700; margin: 36px 0 8px; scroll-margin-top: 24px; }
+  h3 .h3num {
+    font-family: var(--font-mono); font-size: 12.5px; font-weight: 500;
+    color: var(--teal-ink); margin-right: 8px; letter-spacing: .04em;
+  }
+  p { margin: 0 0 16px; }
+  ul, ol { margin: 0 0 16px; padding-left: 1.4em; }
+  li { margin-bottom: 6px; }
+  strong { font-weight: 650; }
+  .lead { font-size: 17.5px; color: var(--muted); }
+  code {
+    font-family: var(--font-mono); font-size: .88em;
+    background: var(--card); border: 1px solid var(--line);
+    border-radius: 5px; padding: 1px 6px; white-space: nowrap;
+  }
+  .ref { white-space: nowrap; }
+  .ref::after { content: " ↗"; font-size: .8em; opacity: .7; }
+  .formula {
+    font-family: var(--font-mono); font-size: 14px; line-height: 1.9;
+    background: var(--card); border: 1px solid var(--line); border-radius: 10px;
+    padding: 12px 18px; margin: 0 0 16px; overflow-x: auto;
+  }
+  .formula b { color: var(--gold-ink); }
+
+  pre.code {
+    background: var(--code-bg); color: var(--code-ink);
+    border-radius: 10px; padding: 18px 20px;
+    overflow-x: auto; line-height: 1.7;
+    font-family: var(--font-mono); font-size: 13.5px;
+    margin: 0 0 18px; box-shadow: var(--shadow);
+  }
+  pre.code code { background: none; border: none; padding: 0; font-size: inherit; white-space: pre; }
+  pre.code .cm { color: var(--code-comment); }
+  pre.code .st { color: var(--code-str); }
+  pre.code .kw { color: var(--code-kw); }
+  .code-cap {
+    font-family: var(--font-mono); font-size: 12px; color: var(--muted);
+    letter-spacing: .06em; margin: 0 0 6px;
+  }
+
+  .callout {
+    background: var(--card); border: 1px solid var(--line);
+    border-left: 3px solid var(--gold);
+    border-radius: 10px; padding: 16px 20px; margin: 0 0 18px;
+    box-shadow: var(--shadow);
+  }
+  .callout.teal { border-left-color: var(--teal); }
+  .callout.red { border-left-color: var(--red); }
+  .callout .co-title {
+    font-family: var(--font-mono); font-size: 12px; letter-spacing: .1em;
+    text-transform: uppercase; color: var(--gold-ink); margin: 0 0 6px;
+  }
+  .callout.teal .co-title { color: var(--teal-ink); }
+  .callout.red .co-title { color: var(--red); }
+  .callout p:last-child, .callout ul:last-child { margin-bottom: 0; }
+
+  details.deep {
+    border: 1px solid var(--line); border-radius: 10px;
+    background: var(--card); margin: 0 0 18px;
+  }
+  details.deep summary {
+    cursor: pointer; padding: 13px 20px; font-weight: 600; font-size: 15px;
+    list-style: none; display: flex; align-items: center; gap: 10px;
+  }
+  details.deep summary::before {
+    content: "▸"; color: var(--gold-ink); transition: transform .18s;
+  }
+  details.deep[open] summary::before { transform: rotate(90deg); }
+  details.deep .deep-body { padding: 2px 20px 16px; border-top: 1px solid var(--line); }
+  details.deep .deep-body > :first-child { margin-top: 12px; }
+
+  .table-scroll { overflow-x: auto; margin: 0 0 18px; border: 1px solid var(--line); border-radius: 10px; background: var(--card); box-shadow: var(--shadow); }
+  table { border-collapse: collapse; width: 100%; font-size: 14px; line-height: 1.6; }
+  th, td { text-align: left; padding: 10px 16px; border-bottom: 1px solid var(--line); vertical-align: top; }
+  th {
+    font-family: var(--font-mono); font-size: 12px; letter-spacing: .08em;
+    text-transform: uppercase; color: var(--muted); font-weight: 600;
+    background: color-mix(in srgb, var(--card) 60%, var(--paper));
+  }
+  tr:last-child td { border-bottom: none; }
+  td code { white-space: nowrap; }
+
+  .compare-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(215px, 1fr)); gap: 13px; margin: 0 0 18px; }
+  .mini-card {
+    background: var(--card); border: 1px solid var(--line); border-radius: 10px;
+    padding: 14px 17px; box-shadow: var(--shadow); font-size: 14px; line-height: 1.7;
+  }
+  .mini-card .mc-k {
+    font-family: var(--font-mono); font-size: 11.5px; letter-spacing: .08em;
+    text-transform: uppercase; color: var(--teal-ink); margin-bottom: 5px;
+  }
+  .mini-card b { font-weight: 700; }
+  .mini-card p { margin: 4px 0 0; color: var(--muted); font-size: 13.5px; }
+
+  .checklist {
+    background: var(--card); border: 1px solid var(--line); border-radius: 12px;
+    padding: 20px 24px; margin: 40px 0 26px; box-shadow: var(--shadow);
+  }
+  .checklist .cl-title {
+    font-family: var(--font-mono); font-size: 12px; letter-spacing: .12em;
+    text-transform: uppercase; color: var(--gold-ink); margin: 0 0 12px;
+  }
+  .check-item {
+    display: flex; align-items: flex-start; gap: 12px;
+    padding: 7px 0; cursor: pointer; font-size: 15px;
+  }
+  .check-item input {
+    appearance: none; -webkit-appearance: none;
+    width: 18px; height: 18px; margin-top: 5px; flex: none;
+    border: 1.5px solid var(--muted); border-radius: 4px;
+    background: var(--paper); cursor: pointer; position: relative;
+  }
+  .check-item input:checked { background: var(--gold); border-color: var(--gold); }
+  .check-item input:checked::after {
+    content: ""; position: absolute; left: 5px; top: 1.5px;
+    width: 4px; height: 9px;
+    border: solid var(--code-bg); border-width: 0 2px 2px 0;
+    transform: rotate(42deg);
+  }
+  .check-item input:checked + span { color: var(--muted); text-decoration: line-through; text-decoration-color: color-mix(in srgb, var(--muted) 50%, transparent); }
+
+  .pager {
+    display: flex; justify-content: space-between; gap: 14px;
+    margin-top: 56px; padding-top: 26px; border-top: 1px solid var(--line);
+  }
+  .pager button {
+    font: inherit; font-size: 14.5px; font-weight: 600;
+    color: var(--ink); background: var(--card);
+    border: 1px solid var(--line); border-radius: 10px;
+    padding: 12px 20px; cursor: pointer; box-shadow: var(--shadow);
+    max-width: 48%;
+  }
+  .pager button:hover { border-color: var(--gold); }
+  .pager button small { display: block; font-weight: 400; color: var(--muted); font-size: 12px; letter-spacing: .06em; font-family: var(--font-mono); }
+  .pager .next { text-align: right; margin-left: auto; }
+
+  /* ============ 动画与图示通用 ============ */
+  .demo {
+    background: var(--card); border: 1px solid var(--line); border-radius: 14px;
+    padding: 22px 24px 20px; margin: 22px 0 26px; box-shadow: var(--shadow);
+  }
+  .demo-head { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; flex-wrap: wrap; margin-bottom: 4px; }
+  .demo-title {
+    font-family: var(--font-mono); font-size: 12.5px; letter-spacing: .1em;
+    text-transform: uppercase; color: var(--teal-ink);
+  }
+  .demo-sub { font-size: 13.5px; color: var(--muted); margin: 2px 0 14px; }
+  .demo-controls { display: flex; gap: 8px; }
+  .btn {
+    font: inherit; font-size: 13px; font-weight: 600;
+    padding: 5px 14px; border-radius: 7px; cursor: pointer;
+    border: 1px solid var(--line); background: var(--paper); color: var(--ink);
+  }
+  .btn:hover { border-color: var(--gold); }
+  .btn.primary { background: var(--gold); border-color: var(--gold); color: #1A1205; }
+  .legend { display: flex; flex-wrap: wrap; gap: 6px 18px; font-size: 12.5px; color: var(--muted); margin-top: 12px; }
+  .legend i { display: inline-block; width: 11px; height: 11px; border-radius: 3px; margin-right: 6px; vertical-align: -1px; }
+  .stat-row { display: flex; gap: 26px; flex-wrap: wrap; margin-top: 12px; }
+  .stat { font-size: 12.5px; color: var(--muted); }
+  .stat b { display: block; font-family: var(--font-mono); font-variant-numeric: tabular-nums; font-size: 19px; color: var(--ink); font-weight: 600; }
+
+  .fig { margin: 20px 0 26px; }
+  .fig svg { width: 100%; height: auto; display: block; }
+  .fig-cap { font-size: 13px; color: var(--muted); margin-top: 8px; line-height: 1.6; }
+  .fig-cap b { color: var(--ink); }
+  .svg-box { fill: var(--card); stroke: var(--line); }
+  .svg-label { fill: var(--ink); font-family: var(--font-body); font-size: 13px; font-weight: 600; }
+  .svg-small { fill: var(--muted); font-family: var(--font-mono); font-size: 10.5px; }
+  .svg-arrow { stroke: var(--muted); fill: none; stroke-width: 1.5; }
+  .svg-arrowhead { fill: var(--muted); }
+
+  /* ============ 导览页 hero ============ */
+  .hero { padding: 64px 0 20px; }
+  .hero-grid-wrap { display: grid; grid-template-columns: minmax(0,1fr) 232px; gap: 40px; align-items: center; }
+  .hero h1 {
+    font-family: var(--font-display);
+    font-size: clamp(30px, 4.6vw, 44px); font-weight: 700; line-height: 1.28;
+    margin: 0 0 16px; text-wrap: balance; letter-spacing: .005em;
+  }
+  .hero h1 .gold { color: var(--gold-ink); }
+  .hero .lead { margin-bottom: 20px; }
+  .chips { display: flex; flex-wrap: wrap; gap: 8px; }
+  .chip {
+    font-family: var(--font-mono); font-size: 12px; letter-spacing: .04em;
+    background: var(--card); border: 1px solid var(--line); border-radius: 999px;
+    padding: 4px 13px; color: var(--muted);
+  }
+  .chip b { color: var(--gold-ink); font-weight: 600; }
+  .hero-grid {
+    display: grid; grid-template-columns: repeat(8, 1fr); gap: 5px;
+    aspect-ratio: 8 / 9;
+  }
+  .hero-grid i {
+    border-radius: 3.5px; background: var(--line);
+    transition: background .5s ease;
+  }
+  .hero-grid i.gold { background: var(--gold); }
+  .hero-grid i.teal { background: var(--teal); }
+  .hero-grid i.purple { background: var(--purple); }
+  .hero-cap { font-family: var(--font-mono); font-size: 11px; color: var(--muted); letter-spacing: .06em; text-align: center; margin-top: 10px; }
+
+  .map-cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); gap: 14px; margin: 22px 0; }
+  .map-card {
+    text-align: left; font: inherit; cursor: pointer;
+    background: var(--card); border: 1px solid var(--line); border-radius: 12px;
+    padding: 18px 20px; box-shadow: var(--shadow); color: var(--ink);
+    display: flex; flex-direction: column; gap: 6px;
+  }
+  .map-card:hover { border-color: var(--gold); }
+  .map-card .mc-addr { font-family: var(--font-mono); font-size: 11.5px; color: var(--gold-ink); letter-spacing: .08em; }
+  .map-card .mc-title { font-weight: 700; font-size: 16.5px; }
+  .map-card .mc-desc { font-size: 13.5px; color: var(--muted); line-height: 1.6; }
+  .map-card .mc-time { font-family: var(--font-mono); font-size: 11.5px; color: var(--muted); margin-top: auto; padding-top: 6px; }
+
+  /* KV 计算器 */
+  .calc { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 14px 18px; margin: 14px 0 6px; }
+  .calc label { font-size: 12.5px; color: var(--muted); display: block; }
+  .calc label b { display: block; font-family: var(--font-mono); font-size: 11.5px; letter-spacing: .07em; text-transform: uppercase; margin-bottom: 5px; color: var(--muted); font-weight: 600; }
+  .calc select, .calc input[type="number"] {
+    width: 100%; font: inherit; font-size: 14px; color: var(--ink);
+    background: var(--paper); border: 1px solid var(--line); border-radius: 8px;
+    padding: 7px 10px;
+  }
+  .calc-out {
+    display: flex; gap: 30px; flex-wrap: wrap; margin-top: 16px;
+    border-top: 1px dashed var(--line); padding-top: 16px;
+  }
+
+  /* 流程步骤（生命周期） */
+  .lifecycle { display: flex; flex-direction: column; gap: 0; margin: 20px 0 24px; }
+  .lc-step { display: grid; grid-template-columns: 40px minmax(0,1fr); gap: 16px; }
+  .lc-rail { display: flex; flex-direction: column; align-items: center; }
+  .lc-dot {
+    width: 30px; height: 30px; border-radius: 8px; flex: none;
+    background: var(--gold-soft); color: var(--gold-ink);
+    border: 1px solid color-mix(in srgb, var(--gold) 45%, transparent);
+    font-family: var(--font-mono); font-size: 12.5px; font-weight: 700;
+    display: grid; place-items: center;
+  }
+  .lc-step.teal .lc-dot { background: var(--teal-soft); color: var(--teal-ink); border-color: color-mix(in srgb, var(--teal) 45%, transparent); }
+  .lc-line { width: 2px; flex: 1; background: var(--line); min-height: 14px; }
+  .lc-body { padding-bottom: 22px; }
+  .lc-title { font-weight: 700; font-size: 15.5px; margin-bottom: 3px; }
+  .lc-title code { font-size: .85em; }
+  .lc-desc { font-size: 14px; color: var(--muted); line-height: 1.7; }
+  .lc-proc {
+    font-family: var(--font-mono); font-size: 10.5px; letter-spacing: .09em;
+    text-transform: uppercase; color: var(--teal-ink);
+    border: 1px solid var(--line); padding: 1px 8px; border-radius: 999px;
+    vertical-align: 2px; margin-left: 8px; white-space: nowrap;
+  }
+
+  /* 笔记 */
+  .notes {
+    background: var(--card); border: 1px solid var(--line); border-radius: 12px;
+    padding: 18px 22px 16px; margin: 40px 0 0; box-shadow: var(--shadow);
+    border-left: 3px solid var(--teal);
+  }
+  .notes .cl-title { color: var(--teal-ink); font-family: var(--font-mono); font-size: 12px; letter-spacing: .12em; text-transform: uppercase; margin: 0 0 10px; }
+  .notes textarea {
+    width: 100%; min-height: 110px; resize: vertical;
+    font: inherit; font-size: 14.5px; line-height: 1.8; color: var(--ink);
+    background: var(--paper); border: 1px solid var(--line); border-radius: 8px;
+    padding: 12px 14px;
+  }
+  .notes textarea:focus { outline: 2px solid var(--teal); outline-offset: 1px; }
+  .notes .notes-hint { font-size: 12px; color: var(--muted); margin: 6px 0 0; font-family: var(--font-mono); }
+  .notes + .checklist { margin-top: 14px; }
+
+  /* 数据管理按钮 */
+  .rail-tools { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; }
+  .rail-tools button {
+    font: inherit; font-size: 11.5px; font-family: var(--font-mono);
+    color: var(--muted); background: none;
+    border: 1px solid var(--line); border-radius: 6px;
+    padding: 3px 9px; cursor: pointer;
+  }
+  .rail-tools button:hover { color: var(--ink); border-color: var(--gold); }
+
+  /* 术语提示 */
+  .term {
+    border-bottom: 1px dotted var(--teal-ink);
+    cursor: help; position: relative;
+  }
+  .term::after {
+    content: attr(data-tip);
+    position: absolute; left: 50%; bottom: calc(100% + 9px);
+    transform: translateX(-50%);
+    width: max-content; max-width: min(300px, 74vw); white-space: normal;
+    background: var(--code-bg); color: var(--code-ink);
+    font-size: 12.5px; line-height: 1.65; font-weight: 400;
+    font-family: var(--font-body); letter-spacing: 0; text-transform: none;
+    padding: 9px 13px; border-radius: 9px; box-shadow: var(--shadow);
+    opacity: 0; visibility: hidden; transition: opacity .15s;
+    pointer-events: none; z-index: 70;
+  }
+  .term::before {
+    content: ""; position: absolute; left: 50%; bottom: calc(100% + 3px);
+    transform: translateX(-50%);
+    border: 6px solid transparent; border-top-color: var(--code-bg);
+    opacity: 0; visibility: hidden; transition: opacity .15s; z-index: 70;
+  }
+  .term:hover::after, .term:hover::before,
+  .term.open::after, .term.open::before { opacity: 1; visibility: visible; }
+
+  /* 行内评论 */
+  .cmt-mark {
+    background: color-mix(in srgb, var(--gold) 28%, transparent);
+    color: inherit; border-bottom: 2px solid var(--gold);
+    cursor: pointer; border-radius: 2px;
+  }
+  .cmt-mark:hover { background: color-mix(in srgb, var(--gold) 45%, transparent); }
+  #cmt-btn {
+    position: fixed; z-index: 80; display: none;
+    font: inherit; font-size: 12.5px; font-weight: 600;
+    background: var(--ink); color: var(--paper);
+    border: none; border-radius: 8px; padding: 6px 13px;
+    cursor: pointer; box-shadow: var(--shadow);
+  }
+  #cmt-pop {
+    position: fixed; z-index: 80; display: none;
+    width: min(340px, 88vw);
+    background: var(--card); border: 1px solid var(--line); border-radius: 12px;
+    box-shadow: 0 6px 32px rgba(0,0,0,.25); padding: 14px 16px 12px;
+  }
+  #cmt-pop .cp-quote {
+    font-size: 12px; color: var(--muted); line-height: 1.5;
+    border-left: 2px solid var(--gold); padding-left: 9px; margin-bottom: 10px;
+    max-height: 3.2em; overflow: hidden;
+  }
+  #cmt-pop textarea {
+    width: 100%; min-height: 72px; resize: vertical;
+    font: inherit; font-size: 13.5px; line-height: 1.7; color: var(--ink);
+    background: var(--paper); border: 1px solid var(--line); border-radius: 8px;
+    padding: 9px 11px;
+  }
+  #cmt-pop .cp-row { display: flex; gap: 8px; margin-top: 10px; justify-content: flex-end; }
+  #cmt-pop .cp-del { margin-right: auto; color: var(--red); border-color: color-mix(in srgb, var(--red) 45%, var(--line)); }
+
+  /* 侧边栏收起 + 返回门户浮钮 */
+  .rail-toggle {
+    position: absolute; top: 24px; right: 12px;
+    width: 26px; height: 26px; border-radius: 7px;
+    border: 1px solid var(--line); background: var(--card); color: var(--muted);
+    cursor: pointer; font-size: 13px; line-height: 1;
+    display: grid; place-items: center; padding: 0;
+  }
+  .rail-toggle:hover { color: var(--ink); border-color: var(--gold); }
+  .shell.rail-hidden .rail { display: none; }
+  .shell.rail-hidden { grid-template-columns: 1fr; }
+  .rail-open {
+    position: fixed; top: 14px; left: 14px; z-index: 90; display: none;
+    width: 38px; height: 38px; border-radius: 10px; padding: 0;
+    border: 1px solid var(--line); background: var(--card); color: var(--ink);
+    cursor: pointer; font-size: 16px; box-shadow: var(--shadow);
+    place-items: center;
+  }
+  .rail-open:hover { border-color: var(--gold); }
+  .hub-fab {
+    position: fixed; right: 18px; bottom: 18px; z-index: 60;
+    font-family: var(--font-mono); font-size: 12.5px; font-weight: 600;
+    background: var(--card); color: var(--ink); border: 1px solid var(--line);
+    border-radius: 999px; padding: 9px 16px; box-shadow: var(--shadow);
+  }
+  .hub-fab:hover { border-color: var(--gold); text-decoration: none; }
+  @media (max-width: 960px) {
+    .rail-toggle { position: static; margin-left: auto; flex: none; }
+    .hub-fab { right: 14px; bottom: 14px; }
+  }
+
+  @media (max-width: 960px) {
+    .shell { grid-template-columns: 1fr; }
+    .rail {
+      position: sticky; top: 0; height: auto; z-index: 30;
+      flex-direction: row; align-items: center; gap: 2px;
+      overflow-x: auto; overflow-y: hidden;
+      padding: 10px 12px; border-right: none; border-bottom: 1px solid var(--line);
+    }
+    .rail-logo { padding: 0 10px 0 4px; white-space: nowrap; }
+    .nav-item { grid-template-columns: auto; width: auto; padding: 6px 12px; }
+    .nav-addr, .nav-blocks { display: none; }
+    .nav-label { white-space: nowrap; font-size: 13.5px; }
+    .theme-seg { margin: 0 6px; flex: none; width: 150px; }
+    .rail-foot { display: none; }
+    .hero-grid-wrap { grid-template-columns: 1fr; }
+    .hero-grid { max-width: 300px; }
+    .hero { padding-top: 40px; }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    html { scroll-behavior: auto; }
+    * { transition: none !important; animation: none !important; }
+  }
+</style>
+
+<div class="shell">
+<nav class="rail" id="rail">
+  <div class="rail-logo"><b>llama.cpp</b><span class="dot">·</span>study <span style="opacity:.6">/ 学习指南</span></div>
+  <button class="rail-toggle" id="rail-toggle" title="收起侧边栏" aria-label="收起侧边栏">⟨</button>
+  <a class="nav-item" id="nav-hub" href="index.html" style="text-decoration:none">
+    <span class="nav-addr">⌂</span>
+    <span><span class="nav-label">学习中心 · 全部指南</span></span>
+  </a>
+  <button class="nav-item active" data-goto="s-home">
+    <span class="nav-addr">0x00</span>
+    <span><span class="nav-label">导览 · 全书地图</span></span>
+  </button>
+  <button class="nav-item" data-goto="c1">
+    <span class="nav-addr">0x01</span>
+    <span><span class="nav-label">第 1 章 · 端侧哲学与生态</span><span class="nav-blocks" data-blocks="c1"></span></span>
+  </button>
+  <button class="nav-item" data-goto="c2">
+    <span class="nav-addr">0x02</span>
+    <span><span class="nav-label">第 2 章 · 上手与构建</span><span class="nav-blocks" data-blocks="c2"></span></span>
+  </button>
+  <button class="nav-item" data-goto="c3">
+    <span class="nav-addr">0x03</span>
+    <span><span class="nav-label">第 3 章 · GGUF 与量化动物园</span><span class="nav-blocks" data-blocks="c3"></span></span>
+  </button>
+  <button class="nav-item" data-goto="c4">
+    <span class="nav-addr">0x04</span>
+    <span><span class="nav-label">第 4 章 · 运行机制</span><span class="nav-blocks" data-blocks="c4"></span></span>
+  </button>
+  <button class="nav-item" data-goto="c5">
+    <span class="nav-addr">0x05</span>
+    <span><span class="nav-label">第 5 章 · 进阶与生态</span><span class="nav-blocks" data-blocks="c5"></span></span>
+  </button>
+  <button class="nav-item" data-goto="s-refs">
+    <span class="nav-addr">0x06</span>
+    <span><span class="nav-label">附录 · 资料清单</span></span>
+  </button>
+  <div class="theme-seg" id="lang-seg" role="group" aria-label="语言">
+    <button data-lang="zh" class="on">中文</button>
+    <button data-lang="en">EN</button>
+  </div>
+  <div class="theme-seg" id="theme-seg" role="group" aria-label="主题切换">
+    <button data-theme-set="auto">自动</button>
+    <button data-theme-set="light">浅色</button>
+    <button data-theme-set="dark">深色</button>
+  </div>
+  <div class="rail-foot">
+    学习进度 <span class="total" id="progress-total">0 / 25</span><br>
+    清单勾选与章末笔记均保存在本机浏览器。
+    <div class="rail-tools">
+      <button id="btn-export">导出笔记 ↓</button>
+      <button id="btn-clear-progress">清除进度</button>
+      <button id="btn-clear-all">清除全部</button>
+    </div>
+  </div>
+</nav>
+
+<main>
+
+<!-- ================================================================
+     0x00 导览
+================================================================ -->
+<section class="stage active" id="s-home">
+  <div class="wide hero">
+    <div class="hero-grid-wrap">
+      <div>
+        <p class="eyebrow">llama.cpp Study · 五章学习指南</p>
+        <h1>llama.cpp：<br><span class="gold">你笔记本上的推理引擎</span></h1>
+        <p class="lead">前三个指南都住在数据中心；llama.cpp 住在你的 MacBook、树莓派和手机里。它是 Georgi Gerganov 用「零依赖 C/C++」哲学写出的端侧标准：GGUF 格式与量化动物园养活了 Ollama、LM Studio 等一整个本地 AI 生态。对你这样的 Mac 用户，它还有一层特殊意义——<strong>这是唯一能在你手头机器上全速跑起来的指南</strong>。本指南聚焦它独有的部分：量化工程、CPU/GPU 混合执行、单文件哲学。</p>
+        <div class="chips">
+          <span class="chip">内容基准 <b>2026-07 主线</b></span>
+          <span class="chip"><b>Apple Silicon</b> 全程可实操</span>
+          <span class="chip">更新于 <b>2026-07</b></span>
+        </div>
+      </div>
+      <div>
+        <div class="hero-grid" id="hero-grid" aria-hidden="true"></div>
+        <div class="hero-cap">量化块打包示意 · 环境氛围动画</div>
+      </div>
+    </div>
+  </div>
+
+  <div class="wide">
+    <h2 style="margin-top:36px; border-top:none; padding-top:0">全书地图</h2>
+    <p style="max-width:48rem">五章按「哲学 → 上手 → 量化（核心）→ 机制 → 生态」推进。第 3 章的 GGUF 与量化动物园是全书重心——这是 llama.cpp 对 LLM 世界最独特的贡献，也是其他指南没有的知识。服务端概念（continuous batching、投机解码原理）跨指南引用。</p>
+    <div class="map-cards">
+      <button class="map-card" data-goto="c1">
+        <span class="mc-addr">0x01 · CH.1</span>
+        <span class="mc-title">端侧哲学与生态</span>
+        <span class="mc-desc">ggml 张量库、零依赖哲学、GGUF 生态全景（Ollama/LM Studio 都是它的壳）、端侧 vs 服务端的适用边界。</span>
+        <span class="mc-time">3 小节 · 建议 2 天</span>
+      </button>
+      <button class="map-card" data-goto="c2">
+        <span class="mc-addr">0x02 · CH.2</span>
+        <span class="mc-title">上手与构建</span>
+        <span class="mc-desc">构建矩阵（Metal/CUDA/Vulkan/CPU）、llama-cli 与 llama-server（自带 WebUI）、GGUF 获取、Ollama 捷径、关键参数。</span>
+        <span class="mc-time">3 小节 · 建议 2~3 天</span>
+      </button>
+      <button class="map-card" data-goto="c3">
+        <span class="mc-addr">0x03 · CH.3</span>
+        <span class="mc-title">GGUF 与量化动物园</span>
+        <span class="mc-desc">GGUF 文件解剖、Q2~Q8/K-quant/i-quant 谱系与选型图、块量化打包动画、imatrix 与困惑度验收。</span>
+        <span class="mc-time">4 小节 · 建议 1 周</span>
+      </button>
+      <button class="map-card" data-goto="c4">
+        <span class="mc-addr">0x04 · CH.4</span>
+        <span class="mc-title">运行机制</span>
+        <span class="mc-desc">ggml 计算图与后端、SIMD 与线程、-ngl 层级 offload 动画、KV cache 与 context shift、server 的 slot 并发。</span>
+        <span class="mc-time">4 小节 · 建议 1 周</span>
+      </button>
+      <button class="map-card" data-goto="c5">
+        <span class="mc-addr">0x05 · CH.5</span>
+        <span class="mc-title">进阶与生态</span>
+        <span class="mc-desc">server 生产化（并发/路由/嵌入/重排/MCP WebUI）、多模态、GBNF、何时不该用它、Ollama 内幕、参与贡献。</span>
+        <span class="mc-time">3 小节 · 长期</span>
+      </button>
+      <button class="map-card" data-goto="s-refs">
+        <span class="mc-addr">0x06 · REFS</span>
+        <span class="mc-title">附录 · 资料清单</span>
+        <span class="mc-desc">GGUF spec、k-quants 系列 PR、ggml 文档与新增术语表。</span>
+        <span class="mc-time">随时查阅</span>
+      </button>
+    </div>
+
+    <div class="callout teal" style="max-width:48rem">
+      <p class="co-title">如何使用本页</p>
+      <ul>
+        <li>交互与其他指南一致：动画、清单、笔记、划词评论、术语悬停、导出/清除；进度<strong>独立存储</strong>。</li>
+        <li>前置要求：<a class="xguide" href="vllm.html" data-guide="vllm">vLLM 指南</a>第 1 章（推理物理直觉）与 §4.2（量化基础）。<strong>本指南所有实验都能在你的 Mac 上做</strong>——这是它与前三个指南最大的不同。</li>
+        <li>版本说明：llama.cpp 以滚动主线开发（无传统版本号，按 build 编号），2026 年经历了引擎重写与 server 大升级。核心知识（GGUF、量化谱系、ggml 架构）高度稳定。</li>
+      </ul>
+    </div>
+  </div>
+</section>
+
+<!-- ================================================================
+     0x01 第 1 章 · 端侧哲学与生态
+================================================================ -->
+<section class="stage" id="c1">
+  <header class="stage-head">
+    <div class="wrap">
+      <p class="eyebrow">Chapter 1 · 0x01 · Philosophy</p>
+      <h1>端侧哲学与生态：一个人和一门 C 语言的胜利</h1>
+      <div class="stage-meta">
+        <span>建议时长 <b>2 天</b></span>
+        <span>产出 <b>能画出 GGUF 生态图并说清端侧的适用边界</b></span>
+      </div>
+    </div>
+  </header>
+
+  <div class="wrap">
+    <div class="toc">
+      <p class="toc-title">本章内容</p>
+      <ol>
+        <li><a href="#c1-1"><span class="tno">1.1</span>零依赖哲学：为什么是 C/C++</a></li>
+        <li><a href="#c1-2"><span class="tno">1.2</span>生态全景：都是 llama.cpp 的壳</a></li>
+        <li><a href="#c1-3"><span class="tno">1.3</span>端侧 vs 服务端：边界在哪</a></li>
+      </ol>
+    </div>
+
+    <p class="lead">2023 年 3 月，Georgi Gerganov 用一个周末把 Meta 泄出的 LLaMA 权重跑在了 MacBook 上——没有 Python、没有 CUDA、没有任何依赖，一个 C++ 文件起步。三年后，这个「周末项目」成了地球上部署最广的推理引擎：每一台跑 Ollama、LM Studio 的电脑里都住着它。</p>
+
+    <h2 id="c1-1"><span class="hnum">1.1</span>零依赖哲学：为什么是 C/C++</h2>
+    <p>llama.cpp 的一切怪癖都源自一条纲领：<strong>在任何机器上、不装任何东西、跑起来</strong>。由此推出全部技术决策：</p>
+    <ul>
+      <li><strong>纯 C/C++ 实现</strong>：没有 Python 运行时、没有框架依赖——编译产物是一个几 MB 的二进制，从树莓派到 H100 通吃。底座是同作者的 <strong>ggml</strong> 张量库（也驱动着 whisper.cpp）。</li>
+      <li><strong>量化是一等公民</strong>：端侧显存/内存金贵，4-bit 起步是常态而非选项——于是量化格式的工程深度独步业界（第 3 章）。</li>
+      <li><strong>CPU 是正经后端</strong>：其他引擎把 CPU 当摆设，llama.cpp 的 CPU 路径用 SIMD 手工优化到极限——没有 GPU 也能有可用的速度，这是「任何机器」承诺的底气。</li>
+      <li><strong>mmap 加载</strong>：GGUF 文件按内存布局设计，<strong>内存映射直接用</strong>，秒级启动、多进程共享一份权重——与服务端引擎「分钟级加载」形成鲜明对照。</li>
+    </ul>
+    <details class="deep">
+      <summary>深入：一段值得知道的历史——从 llama.cpp 到本地 AI 运动</summary>
+      <div class="deep-body">
+        <p>时间线：2022 年 9 月 ggerganov 写 whisper.cpp（端侧跑 Whisper）验证了 ggml 路线；2023 年 3 月 LLaMA 权重流出后一个周末产出 llama.cpp；随后社区爆炸——GGML 格式（GGUF 前身）、K-quants（2023 年 6 月的传奇 PR）、Metal/CUDA 后端接连落地；2023 年 8 月 GGUF 格式定稿（自描述、可扩展、mmap 友好），成为本地模型的事实标准；Ollama（2023）与 LM Studio 把它包装成消费级产品。这段历史的启示：<strong>「跑在自己机器上」的需求被所有大厂低估了</strong>——隐私、离线、零成本、可折腾，四个动机撑起了一个与云端平行的生态。ggerganov 后来成立 ggml.org 公司维持全职开发，但项目治理仍是社区式的。</p>
+      </div>
+    </details>
+
+    <h2 id="c1-2"><span class="hnum">1.2</span>生态全景：都是 llama.cpp 的壳</h2>
+    <div class="fig">
+      <svg viewBox="0 0 680 300" role="img" aria-label="GGUF 生态：从 ggml 到 Ollama/LM Studio 的层次">
+        <rect x="40" y="240" width="600" height="42" rx="8" fill="var(--line)" opacity=".6"/>
+        <text x="340" y="266" text-anchor="middle" class="svg-label">ggml（零依赖张量库：SIMD/Metal/CUDA/Vulkan 后端 + 量化类型）</text>
+        <rect x="40" y="180" width="380" height="44" rx="8" fill="var(--gold)" opacity=".85"/>
+        <text x="230" y="207" text-anchor="middle" class="svg-label" fill="#1A1205">llama.cpp（LLM 推理 + GGUF 格式）</text>
+        <rect x="440" y="180" width="200" height="44" rx="8" class="svg-box"/>
+        <text x="540" y="207" text-anchor="middle" class="svg-label" font-size="12.5">whisper.cpp 等兄弟项目</text>
+        <rect x="40" y="118" width="180" height="44" rx="8" class="svg-box"/>
+        <text x="130" y="138" text-anchor="middle" class="svg-label" font-size="12.5">llama-cli / llama-server</text>
+        <text x="130" y="154" text-anchor="middle" class="svg-small">官方工具（含 WebUI）</text>
+        <rect x="240" y="118" width="180" height="44" rx="8" class="svg-box"/>
+        <text x="330" y="138" text-anchor="middle" class="svg-label" font-size="12.5">llama-quantize 等</text>
+        <text x="330" y="154" text-anchor="middle" class="svg-small">量化/转换工具链</text>
+        <rect x="440" y="118" width="200" height="44" rx="8" class="svg-box"/>
+        <text x="540" y="138" text-anchor="middle" class="svg-label" font-size="12.5">语言绑定</text>
+        <text x="540" y="154" text-anchor="middle" class="svg-small">llama-cpp-python 等</text>
+        <rect x="40" y="46" width="600" height="52" rx="8" fill="var(--teal)" opacity=".8"/>
+        <text x="340" y="68" text-anchor="middle" class="svg-label" fill="#fff">应用层：Ollama · LM Studio · llamafile · Jan …</text>
+        <text x="340" y="87" text-anchor="middle" class="svg-small" fill="#fff">全部以 llama.cpp/ggml 为引擎——本地 AI 的「内核」</text>
+        <path class="svg-arrow" d="M340 236 L 340 228"/>
+        <path class="svg-arrow" d="M340 176 L 340 166"/>
+        <path class="svg-arrow" d="M340 114 L 340 102"/>
+        <text x="40" y="296" class="svg-small">· 学 llama.cpp = 学整个本地 AI 生态的内核；Ollama 的每个功能都能在这里找到本体（5.3 节）</text>
+      </svg>
+    </div>
+
+    <h2 id="c1-3"><span class="hnum">1.3</span>端侧 vs 服务端：边界在哪</h2>
+    <div class="compare-grid">
+      <div class="mini-card"><div class="mc-k">端侧赢 ✓</div><b>隐私与合规</b><p>数据不出设备——医疗、法务、个人笔记场景的硬需求，云端方案无法替代。</p></div>
+      <div class="mini-card"><div class="mc-k">端侧赢 ✓</div><b>零边际成本 + 离线</b><p>没有 API 账单与网络依赖；飞机上、内网里照常工作。</p></div>
+      <div class="mini-card"><div class="mc-k">服务端赢 ✓</div><b>吞吐与并发</b><p>batch=1~4 是端侧常态——第 1 章 vLLM 指南的「300 倍 batching 利润」在这里几乎不存在。</p></div>
+      <div class="mini-card"><div class="mc-k">服务端赢 ✓</div><b>模型上限</b><p>端侧受内存约束（Mac 统一内存是例外优势），百亿级量化模型是舒适区，数千亿级仍属云端。</p></div>
+    </div>
+    <p>技术含义值得展开：端侧 batch≈1 意味着推理<strong>永远处于 memory-bound 区</strong>（<a class="xguide" href="vllm.html" data-guide="vllm" data-hash="#c1-4">vLLM §1.4</a> roofline 的最左端）——所以 llama.cpp 的优化重心不在调度与 batching，而在<strong>把每字节权重变小（量化）、把每次访存变快（SIMD/后端）</strong>。理解了这一点，两个世界的技术分野就完全清晰了：同一张 roofline，两端各有各的活法。</p>
+
+    <div class="notes" data-notes="c1">
+      <p class="cl-title">第 1 章 · 我的笔记</p>
+      <textarea placeholder="记下你的理解、疑问、实验数据……内容自动保存在本机浏览器，可在左侧「导出笔记」一键导出为 Markdown。"></textarea>
+    </div>
+
+    <div class="checklist" data-stage="c1">
+      <p class="cl-title">第 1 章 · 完成清单</p>
+      <label class="check-item"><input type="checkbox"><span>能说出零依赖哲学推出的四条技术决策</span></label>
+      <label class="check-item"><input type="checkbox"><span>能画出 ggml → llama.cpp → 应用层的生态图</span></label>
+      <label class="check-item"><input type="checkbox"><span>能讲出 GGUF/K-quants/Ollama 出现的时间线与因果</span></label>
+      <label class="check-item"><input type="checkbox"><span>能用 roofline 语言解释端侧与服务端优化重心的分野</span></label>
+      <label class="check-item"><input type="checkbox"><span>能对四类场景给出「端侧还是云端」的判断</span></label>
+    </div>
+
+    <div class="pager">
+      <button data-goto="s-home"><small>← 0x00</small>导览 · 全书地图</button>
+      <button class="next" data-goto="c2"><small>0x02 →</small>第 2 章 · 上手与构建</button>
+    </div>
+  </div>
+</section>
+
+<!-- ================================================================
+     0x02 第 2 章 · 上手与构建
+================================================================ -->
+<section class="stage" id="c2">
+  <header class="stage-head">
+    <div class="wrap">
+      <p class="eyebrow">Chapter 2 · 0x02 · Hands On</p>
+      <h1>上手与构建：五分钟跑起来，就在这台 Mac 上</h1>
+      <div class="stage-meta">
+        <span>建议时长 <b>2~3 天</b></span>
+        <span>产出 <b>本机跑通 cli 与 server，摸清关键参数</b></span>
+      </div>
+    </div>
+  </header>
+
+  <div class="wrap">
+    <div class="toc">
+      <p class="toc-title">本章内容</p>
+      <ol>
+        <li><a href="#c2-1"><span class="tno">2.1</span>获取与构建：三条路</a></li>
+        <li><a href="#c2-2"><span class="tno">2.2</span>llama-cli 与 llama-server</a></li>
+        <li><a href="#c2-3"><span class="tno">2.3</span>关键参数与 Ollama 捷径</a></li>
+      </ol>
+    </div>
+
+    <p class="lead">这一章全程可以在你的 Mac 上实操——Apple Silicon 的统一内存 + Metal 后端正是 llama.cpp 的主场之一。目标：跑通两个入口、下载一个 GGUF、读懂加载日志。</p>
+
+    <h2 id="c2-1"><span class="hnum">2.1</span>获取与构建：三条路</h2>
+    <pre class="code"><code><span class="cm"># 路线 A：包管理器（最快）</span>
+brew install llama.cpp
+
+<span class="cm"># 路线 B：源码构建（推荐，理解构建矩阵）—— Mac 上 Metal 后端默认开启</span>
+git clone https://github.com/ggml-org/llama.cpp &amp;&amp; cd llama.cpp
+cmake -B build &amp;&amp; cmake --build build --config Release -j
+
+<span class="cm"># 其他平台的后端开关：-DGGML_CUDA=ON（N 卡）/ -DGGML_VULKAN=ON（通用 GPU）</span>
+<span class="cm"># 什么都不开 = 纯 CPU（SIMD 自动检测 AVX/NEON）</span></code></pre>
+    <p>构建矩阵即第 4 章的后端矩阵：<strong>Metal</strong>（Apple）、<strong>CUDA</strong>（NVIDIA）、<strong>Vulkan</strong>（跨厂商 GPU）、<strong>CPU</strong>（兜底，永远可用）。同一份代码、同一个 GGUF，四个后端随构建切换——「任何机器」承诺的工程形态。</p>
+
+    <h2 id="c2-2"><span class="hnum">2.2</span>llama-cli 与 llama-server</h2>
+    <pre class="code"><code><span class="cm"># 从 HuggingFace 直接拉 GGUF 并进入交互对话（-hf 自动下载缓存）</span>
+llama-cli -hf ggml-org/Qwen2.5-7B-Instruct-Q4_K_M-GGUF
+
+<span class="cm"># OpenAI 兼容 server + 自带 WebUI（浏览器开 http://localhost:8080）</span>
+llama-server -hf ggml-org/Qwen2.5-7B-Instruct-Q4_K_M-GGUF \
+  -c <span class="st">8192</span> -ngl <span class="st">99</span> --port <span class="st">8080</span></code></pre>
+    <p>加载日志是第一堂课，逐行能看到：GGUF 元数据（架构/词表/量化类型逐层列出）、mmap 加载、各后端的显存/内存分配、KV cache 尺寸。与 vLLM 启动日志对照读（<a class="xguide" href="vllm.html" data-guide="vllm" data-hash="#c2-2">§2.2</a>），你会发现<strong>同一套账、不同的规模观</strong>：这边算的是「几 GB 内存装不装得下」，那边算的是「几万 token 的 KV 池」。llama-server 的 WebUI 近年已长成完整产品（多会话、多模态、甚至 MCP 工具调用），学习期直接用它做实验台。</p>
+
+    <h2 id="c2-3"><span class="hnum">2.3</span>关键参数与 Ollama 捷径</h2>
+    <div class="table-scroll">
+      <table>
+        <thead><tr><th>参数</th><th>作用</th><th>要点</th></tr></thead>
+        <tbody>
+          <tr><td><code>-ngl N</code></td><td>把前 N 层 offload 到 GPU</td><td><strong>端侧第一调优旋钮</strong>（第 4 章动画）；99 = 尽量全放</td></tr>
+          <tr><td><code>-c N</code></td><td>上下文长度（KV cache 大小随之）</td><td>≈ vLLM 的 max-model-len；内存紧张时先降它</td></tr>
+          <tr><td><code>-t N</code></td><td>CPU 线程数</td><td>物理核数为宜；超线程常帮倒忙</td></tr>
+          <tr><td><code>-fa</code></td><td>开启 FlashAttention 实现</td><td>长上下文提速明显</td></tr>
+          <tr><td><code>-np N</code></td><td>server 并发 slot 数</td><td>端侧的「max-num-seqs」（4.4 节）</td></tr>
+          <tr><td><code>--temp / --top-p …</code></td><td>采样参数</td><td>语义同 <a class="xguide" href="vllm.html" data-guide="vllm" data-hash="#c2-2">vLLM §2.2.1</a></td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p><strong>Ollama 捷径</strong>：<code>ollama run qwen2.5:7b</code> 一行搞定下载与运行——它内部就是 llama.cpp + 模型仓库 + 进程管理（5.3 节拆开看）。学习建议：<strong>日常用 Ollama 图省事，学习用 llama.cpp 见机制</strong>——前者是后者的封装，两者的知识完全互通。</p>
+    <div class="callout teal">
+      <p class="co-title">动手实验（本机即可）</p>
+      <ul>
+        <li>同一模型分别以 <code>-ngl 0</code> 与 <code>-ngl 99</code> 跑，记录 tok/s——为第 4 章的 offload 动画攒实感；</li>
+        <li>用 <code>llama-bench</code>（官方基准工具）扫 <code>-t 4/8/12</code>，找到你这台机器的线程甜点；</li>
+        <li>对照加载日志算一笔账：模型文件大小 ≈ 权重内存占用（mmap 的功劳），KV cache 按 -c 线性增长。</li>
+      </ul>
+    </div>
+
+    <div class="notes" data-notes="c2">
+      <p class="cl-title">第 2 章 · 我的笔记</p>
+      <textarea placeholder="记下你的理解、疑问、实验数据……内容自动保存在本机浏览器，可在左侧「导出笔记」一键导出为 Markdown。"></textarea>
+    </div>
+
+    <div class="checklist" data-stage="c2">
+      <p class="cl-title">第 2 章 · 完成清单</p>
+      <label class="check-item"><input type="checkbox"><span>源码构建成功，能说出四个后端与构建开关的对应</span></label>
+      <label class="check-item"><input type="checkbox"><span>llama-cli 与 llama-server（含 WebUI）各跑通一次</span></label>
+      <label class="check-item"><input type="checkbox"><span>能逐行解释加载日志的每一部分</span></label>
+      <label class="check-item"><input type="checkbox"><span>完成 -ngl 与线程数两组本机实验并记录数据</span></label>
+      <label class="check-item"><input type="checkbox"><span>能说清 Ollama 与 llama.cpp 的关系</span></label>
+    </div>
+
+    <div class="pager">
+      <button data-goto="c1"><small>← 0x01</small>第 1 章 · 端侧哲学与生态</button>
+      <button class="next" data-goto="c3"><small>0x03 →</small>第 3 章 · GGUF 与量化动物园</button>
+    </div>
+  </div>
+</section>
+
+<!-- ================================================================
+     0x03 第 3 章 · GGUF 与量化动物园
+================================================================ -->
+<section class="stage" id="c3">
+  <header class="stage-head">
+    <div class="wrap">
+      <p class="eyebrow">Chapter 3 · 0x03 · GGUF &amp; Quantization</p>
+      <h1>GGUF 与量化动物园：把 13 GB 塞进 4 GB 的手艺</h1>
+      <div class="stage-meta">
+        <span>建议时长 <b>1 周</b></span>
+        <span>产出 <b>能读懂任意 GGUF 文件名并亲手量化一个模型</b></span>
+      </div>
+    </div>
+  </header>
+
+  <div class="wrap">
+    <div class="toc">
+      <p class="toc-title">本章内容</p>
+      <ol>
+        <li><a href="#c3-1"><span class="tno">3.1</span>GGUF 文件解剖</a></li>
+        <li><a href="#c3-2"><span class="tno">3.2</span>块量化机制：打包动画</a></li>
+        <li><a href="#c3-3"><span class="tno">3.3</span>动物园导览：Q4_K_M 们的命名法</a></li>
+        <li><a href="#c3-4"><span class="tno">3.4</span>imatrix 与验收</a></li>
+      </ol>
+    </div>
+
+    <p class="lead">GPTQ/AWQ 的量化数学在 <a class="xguide" href="vllm.html" data-guide="vllm" data-hash="#c4-2">vLLM 指南 §4.2</a>；llama.cpp 的量化是另一个门派：<strong>不依赖校准数据的直接舍入 + 极致的位打包工程 + 一套自成体系的命名法</strong>。理解它，HuggingFace 上满屏的 <code>Q4_K_M.gguf</code> 就从乱码变成菜单。</p>
+
+    <h2 id="c3-1"><span class="hnum">3.1</span>GGUF 文件解剖</h2>
+    <div class="fig">
+      <svg viewBox="0 0 680 240" role="img" aria-label="GGUF 文件布局：头部、元数据、张量表与对齐的数据区">
+        <rect x="10" y="60" width="80" height="60" rx="8" fill="var(--teal)" opacity=".8"/>
+        <text x="50" y="86" text-anchor="middle" class="svg-small" fill="#fff">magic</text>
+        <text x="50" y="102" text-anchor="middle" class="svg-small" fill="#fff">+ 版本</text>
+        <rect x="98" y="60" width="180" height="60" rx="8" fill="var(--gold)" opacity=".85"/>
+        <text x="188" y="80" text-anchor="middle" class="svg-small" fill="#1A1205">元数据 KV 表</text>
+        <text x="188" y="96" text-anchor="middle" class="svg-small" fill="#1A1205">架构·超参·tokenizer</text>
+        <text x="188" y="112" text-anchor="middle" class="svg-small" fill="#1A1205">chat template…</text>
+        <rect x="286" y="60" width="130" height="60" rx="8" fill="var(--purple)" opacity=".8"/>
+        <text x="351" y="86" text-anchor="middle" class="svg-small" fill="#fff">张量信息表</text>
+        <text x="351" y="102" text-anchor="middle" class="svg-small" fill="#fff">名称·形状·类型·偏移</text>
+        <rect x="424" y="60" width="246" height="60" rx="8" class="svg-box"/>
+        <text x="547" y="86" text-anchor="middle" class="svg-small">张量数据区（按页对齐）</text>
+        <text x="547" y="102" text-anchor="middle" class="svg-small">逐层量化块，可直接 mmap</text>
+        <text x="10" y="156" class="svg-small">· 自描述：tokenizer 与 chat template 全在文件里 —— 一个文件 = 一个可运行的模型，不需要伴随文件</text>
+        <text x="10" y="178" class="svg-small">· 数据区页对齐 → mmap 直接映射为内存中的张量：加载 = 建立映射，秒级完成，多进程共享同一份物理内存</text>
+        <text x="10" y="200" class="svg-small">· 每个张量可用不同量化类型 —— 混合精度策略（重要层高精度）的载体（3.3 节的 _M/_S 就在做这件事）</text>
+        <text x="10" y="222" class="svg-small">· 对照：服务端引擎的 checkpoint（safetensors + config + tokenizer 一堆文件）为训练生态而生，GGUF 为分发而生</text>
+      </svg>
+    </div>
+
+    <h2 id="c3-2"><span class="hnum">3.2</span>块量化机制：打包动画</h2>
+    <p>llama.cpp 的量化不需要校准数据集——它对每<strong>小块</strong>权重独立做「找缩放、舍入、打包」。先看动画再读解释：</p>
+
+    <div class="demo">
+      <div class="demo-head">
+        <span class="demo-title">动画 · 8 个权重的块量化打包（Q4 简化版）</span>
+        <div class="demo-controls">
+          <button class="btn primary" data-anim="qpack">播放</button>
+        </div>
+      </div>
+      <p class="demo-sub">一块 FP16 权重（此处 8 个，真实 Q4_0 为 32 个）：找出块内最大绝对值 → 由它定缩放因子 scale → 每个权重除以 scale 舍入成 4-bit 整数 → 打包成「1 个 scale + 一串 4-bit 码」。解码时 w ≈ code × scale，就地反量化。</p>
+      <div id="anim-qpack"></div>
+      <div class="legend">
+        <span><i style="background:var(--gold)"></i>块内最大值（决定 scale）</span>
+        <span><i style="background:var(--teal)"></i>4-bit 码字</span>
+      </div>
+    </div>
+
+    <p>这套机制的取舍一目了然：<strong>优点</strong>——无需校准、任何模型即到即量、解码只是一次乘法（SIMD 友好）；<strong>弱点</strong>——块内如果有一个 outlier，scale 被它撑大，其余权重的精度全被牺牲。动物园里的演化史就是围绕这个弱点展开的。</p>
+
+    <h2 id="c3-3"><span class="hnum">3.3</span>动物园导览：Q4_K_M 们的命名法</h2>
+    <div class="table-scroll">
+      <table>
+        <thead><tr><th>世代</th><th>代表</th><th>机制要点</th><th>地位</th></tr></thead>
+        <tbody>
+          <tr><td>传统型</td><td>Q4_0 / Q4_1 / Q8_0</td><td>朴素块量化（32 权重/块，1~2 个 scale）</td><td>Q8_0 仍是「近无损」标准；Q4_0/1 已被 K 系取代</td></tr>
+          <tr><td>K-quants</td><td>Q4_K_M / Q5_K_M / Q3_K_S</td><td><strong>超块结构</strong>：256 权重的超块内含 8 个子块，子块 scale 本身再被 6-bit 量化（「scale 的 scale」）——同样位宽下精度显著更高</td><td>当前主力；_S/_M/_L 表示对关键层（attention 输出、embedding 等）保留更高精度的混合策略档位</td></tr>
+          <tr><td>i-quants</td><td>IQ4_XS / IQ2_XXS / IQ1_S</td><td>基于<strong>码本/格点</strong>的向量量化思想 + 通常配合 imatrix——把 2~3 bit 区间做到可用</td><td>极限压缩场景（大模型塞小内存）；解码稍慢于 K 系</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <div class="fig">
+      <svg viewBox="0 0 680 300" role="img" aria-label="7B 模型各量化档位的体积与困惑度损失散点图">
+        <line x1="70" y1="250" x2="650" y2="250" class="svg-arrow"/>
+        <line x1="70" y1="250" x2="70" y2="30" class="svg-arrow"/>
+        <text x="360" y="286" text-anchor="middle" class="svg-small">7B 模型文件体积 (GB) →</text>
+        <text x="34" y="140" class="svg-small" transform="rotate(-90 34 140)">困惑度损失 ↑</text>
+        <circle cx="610" cy="238" r="8" fill="var(--line)"/>
+        <text x="610" y="222" text-anchor="middle" class="svg-small">F16 · 13.5G</text>
+        <circle cx="390" cy="234" r="8" fill="var(--teal)" opacity=".8"/>
+        <text x="390" y="218" text-anchor="middle" class="svg-small">Q8_0 · 7.2G</text>
+        <circle cx="295" cy="224" r="8" fill="var(--teal)"/>
+        <text x="295" y="208" text-anchor="middle" class="svg-small">Q5_K_M · 4.8G</text>
+        <circle cx="262" cy="204" r="10" fill="var(--gold)"/>
+        <text x="262" y="186" text-anchor="middle" class="svg-label" fill="var(--gold-ink)">Q4_K_M · 4.1G</text>
+        <circle cx="238" cy="210" r="8" fill="var(--purple)" opacity=".85"/>
+        <text x="238" y="238" text-anchor="middle" class="svg-small">IQ4_XS · 3.7G</text>
+        <circle cx="215" cy="150" r="8" fill="var(--teal)" opacity=".6"/>
+        <text x="215" y="134" text-anchor="middle" class="svg-small">Q3_K_M · 3.3G</text>
+        <circle cx="180" cy="70" r="8" fill="var(--red)" opacity=".8"/>
+        <text x="180" y="54" text-anchor="middle" class="svg-small">Q2_K · 2.7G</text>
+        <rect x="225" y="180" width="110" height="66" rx="10" fill="none" stroke="var(--gold)" stroke-dasharray="5 4"/>
+        <text x="280" y="266" text-anchor="middle" class="svg-small" fill="var(--gold-ink)">甜点区</text>
+        <text x="80" y="46" class="svg-small">· 曲线在 4-bit 附近有个「膝盖」：再往下压，质量损失开始陡增 —— Q4_K_M 因此成为社区默认</text>
+      </svg>
+      <p class="fig-cap"><b>选型口诀：</b>内存充裕 → Q5_K_M 或 Q8_0；均衡默认 → <strong>Q4_K_M</strong>；塞不下才考虑 Q3/IQ 系；Q2 级别仅在「能跑就行」时使用（数值为典型量级，随模型浮动）。文件名现在会读了：<code>Qwen2.5-7B-Instruct-Q4_K_M.gguf</code> = 该模型的 4-bit K-quant 混合精度中档。</p>
+    </div>
+
+    <h2 id="c3-4"><span class="hnum">3.4</span>imatrix 与验收</h2>
+    <p><strong>importance matrix（imatrix）</strong>是 llama.cpp 向「校准派」的一次靠拢：先用代表性文本跑一遍模型，统计各权重的<strong>激活加权重要性</strong>，量化时对重要权重优先保精度——思想与 AWQ 的「保护显著通道」同源（<a class="xguide" href="vllm.html" data-guide="vllm" data-hash="#c4-2">vLLM §4.2</a>），实现却嫁接在块量化体系上。低位宽（Q3 以下与全部 i-quants）收益显著，HuggingFace 上的高质量 GGUF 几乎都标注「with imatrix」。</p>
+    <pre class="code"><code><span class="cm"># 亲手量化三部曲（本机可完成）</span>
+python convert_hf_to_gguf.py ./Qwen2.5-1.5B --outfile q.f16.gguf   <span class="cm"># HF → GGUF(F16)</span>
+llama-imatrix -m q.f16.gguf -f calib.txt -o q.imatrix              <span class="cm"># 可选：算 imatrix</span>
+llama-quantize --imatrix q.imatrix q.f16.gguf q.Q4_K_M.gguf Q4_K_M <span class="cm"># 量化</span>
+llama-perplexity -m q.Q4_K_M.gguf -f wiki.test.raw                 <span class="cm"># 困惑度验收</span></code></pre>
+    <p>验收纪律与服务端一致：困惑度只是烟雾测试，<strong>拿你的真实任务样本对比 F16 与量化版的输出</strong>才是硬验收——尤其低位宽档的格式遵循与长输出稳定性（<a class="xguide" href="vllm.html" data-guide="vllm" data-hash="#c4-2">§4.2.3</a> 的告诫原样适用）。</p>
+
+    <div class="notes" data-notes="c3">
+      <p class="cl-title">第 3 章 · 我的笔记</p>
+      <textarea placeholder="记下你的理解、疑问、实验数据……内容自动保存在本机浏览器，可在左侧「导出笔记」一键导出为 Markdown。"></textarea>
+    </div>
+
+    <div class="checklist" data-stage="c3">
+      <p class="cl-title">第 3 章 · 完成清单</p>
+      <label class="check-item"><input type="checkbox"><span>能画出 GGUF 四段布局并解释 mmap 为什么快</span></label>
+      <label class="check-item"><input type="checkbox"><span>能手推一个小块的量化打包过程（scale、码字、压缩比）</span></label>
+      <label class="check-item"><input type="checkbox"><span>能解释 K-quant 超块与「scale 的 scale」解决什么问题</span></label>
+      <label class="check-item"><input type="checkbox"><span>能读懂任意 GGUF 文件名并按内存预算选型</span></label>
+      <label class="check-item"><input type="checkbox"><span>亲手完成转换→imatrix→量化→困惑度四部曲</span></label>
+    </div>
+
+    <div class="pager">
+      <button data-goto="c2"><small>← 0x02</small>第 2 章 · 上手与构建</button>
+      <button class="next" data-goto="c4"><small>0x04 →</small>第 4 章 · 运行机制</button>
+    </div>
+  </div>
+</section>
+
+<!-- ================================================================
+     0x04 第 4 章 · 运行机制
+================================================================ -->
+<section class="stage" id="c4">
+  <header class="stage-head">
+    <div class="wrap">
+      <p class="eyebrow">Chapter 4 · 0x04 · Runtime</p>
+      <h1>运行机制：一张计算图跑遍所有硬件</h1>
+      <div class="stage-meta">
+        <span>建议时长 <b>1 周</b></span>
+        <span>产出 <b>能解释 -ngl 的原理并调好本机配置</b></span>
+      </div>
+    </div>
+  </header>
+
+  <div class="wrap">
+    <div class="toc">
+      <p class="toc-title">本章内容</p>
+      <ol>
+        <li><a href="#c4-1"><span class="tno">4.1</span>ggml 计算图与后端抽象</a></li>
+        <li><a href="#c4-2"><span class="tno">4.2</span>CPU 的尊严：SIMD 与线程</a></li>
+        <li><a href="#c4-3"><span class="tno">4.3</span>层级 offload：-ngl 动画</a></li>
+        <li><a href="#c4-4"><span class="tno">4.4</span>KV cache、slot 并发与服务端概念的回响</a></li>
+      </ol>
+    </div>
+
+    <p class="lead">llama.cpp 的执行核心是 ggml 的<strong>静态计算图</strong>：每次前向构一张图，交给后端执行。没有 Python、没有动态分发——这个「笨」设计恰恰是它跑遍所有硬件的原因。</p>
+
+    <h2 id="c4-1"><span class="hnum">4.1</span>ggml 计算图与后端抽象</h2>
+    <ul>
+      <li><strong>图构建</strong>：<code>llama_decode()</code> 每步把整个前向（embedding → N 层 → logits）构成一张 ggml 图——节点是算子、边是张量，全部静态、无控制流。</li>
+      <li><strong>后端调度</strong>：ggml 的 backend 抽象把图切分给设备——Metal/CUDA/Vulkan 各自实现算子集，CPU 永远兜底；一张图可以跨后端分段执行（这正是 -ngl 混合执行的机制基础）。</li>
+      <li><strong>与服务端引擎的对照</strong>：vLLM 靠 torch.compile 生成 kernel、CUDA Graph 消 launch 开销（<a class="xguide" href="vllm.html" data-guide="vllm" data-hash="#c4-4">§4.4</a>）；ggml 的算子是<strong>手写的</strong>、图是<strong>每步重建的</strong>——在 batch=1 的端侧，图构建的微秒级开销无关痛痒，手写算子的确定性反而是跨平台的保障。规模不同，最优解不同。</li>
+    </ul>
+
+    <h2 id="c4-2"><span class="hnum">4.2</span>CPU 的尊严：SIMD 与线程</h2>
+    <p>llama.cpp 的 CPU 路径不是摆设：矩阵乘配合量化解码全部用 <strong>SIMD 指令</strong>手工向量化（x86 的 AVX2/AVX-512、ARM 的 NEON/SVE），4-bit 码字的解包与乘加融合在一个内循环里——这正是 3.2 节「解码只是一次乘法」的兑现现场。线程侧按行分块并行，<code>-t</code> 取物理核数最佳；内存带宽通常先于算力饱和（端侧 roofline 的常态），所以<strong>加线程的收益很快见顶</strong>——你在第 2 章实验里已经见过这条曲线。</p>
+
+    <h2 id="c4-3"><span class="hnum">4.3</span>层级 offload：-ngl 动画</h2>
+    <p>端侧最常见的现实：模型比显存大、比内存小。llama.cpp 的答案是<strong>按层切分</strong>——前 N 层放 GPU、其余留 CPU，每个 token 的前向在边界处交接一次激活：</p>
+
+    <div class="demo">
+      <div class="demo-head">
+        <span class="demo-title">动画 · -ngl 从 0 到全量：层的迁移与速度变化</span>
+        <div class="demo-controls">
+          <button class="btn primary" data-anim="offload">播放</button>
+        </div>
+      </div>
+      <p class="demo-sub">示意 12 层的 7B Q4 模型（真实为 28~32 层）。逐步提高 -ngl：层块从 CPU 区迁往 GPU 区，右侧显存条上涨、tok/s 跃升。注意最后一步（全量 + KV cache 上 GPU）的跳变最大——消除了每 token 的边界搬运。</p>
+      <div id="anim-offload"></div>
+      <div class="legend">
+        <span><i style="background:var(--line)"></i>CPU 内存中的层</span>
+        <span><i style="background:var(--gold)"></i>GPU 显存中的层</span>
+        <span><i style="background:var(--teal)"></i>KV cache</span>
+      </div>
+    </div>
+
+    <p>调优要领：① 显存装得下就 <code>-ngl 99</code> 全放，混合执行永远是妥协；② 装不下时，offload 的每一层都是纯赚（那层的权重访存走了 GPU 带宽）；③ Mac 统一内存没有「搬运」问题，Metal 后端默认全 GPU——这正是 Apple Silicon 成为端侧宠儿的架构原因（对照 <a class="xguide" href="vllm.html" data-guide="vllm" data-hash="#c1-3">vLLM §1.3</a> 的分立显存模型）。</p>
+
+    <h2 id="c4-4"><span class="hnum">4.4</span>KV cache、slot 并发与服务端概念的回响</h2>
+    <ul>
+      <li><strong>KV cache</strong>：统一大缓冲 + 按 cell 记账（无分页——单机少并发用不上页表复杂度）；<strong>context shift</strong> 在上下文写满时丢弃最旧 token 的 KV 并平移，长对话不重算——服务端引擎反而少有这招（它们直接抢占重算）。</li>
+      <li><strong>server 的 slot 并发</strong>：<code>-np N</code> 开 N 个并发槽位，上下文切片分配；请求间做 continuous batching（<a class="xguide" href="vllm.html" data-guide="vllm" data-hash="#c3-3">vLLM §3.3</a> 的端侧微缩版）与公共前缀 KV 复用——概念全是老朋友，规模小了两个数量级。</li>
+        <li><strong>投机解码</strong>：支持 draft 模型（如 0.5B 给 7B 起草）——端侧 batch=1 恰是投机的最佳工况（<a class="xguide" href="vllm.html" data-guide="vllm" data-hash="#c4-1">§4.1</a> 的结论：低并发收益最大）；</li>
+      <li><strong>GBNF 语法约束</strong>：结构化输出的<strong>鼻祖实现</strong>——用 BNF 语法逐 token mask 非法选项，思想直通 vLLM 的 xgrammar 与 SGLang 的压缩 FSM（<a class="xguide" href="vllm.html" data-guide="vllm" data-hash="#c2-3">§2.3.2</a>）；写一个 JSON 语法文件试试，你会对「语法约束解码」有最直观的理解。</li>
+    </ul>
+
+    <div class="notes" data-notes="c4">
+      <p class="cl-title">第 4 章 · 我的笔记</p>
+      <textarea placeholder="记下你的理解、疑问、实验数据……内容自动保存在本机浏览器，可在左侧「导出笔记」一键导出为 Markdown。"></textarea>
+    </div>
+
+    <div class="checklist" data-stage="c4">
+      <p class="cl-title">第 4 章 · 完成清单</p>
+      <label class="check-item"><input type="checkbox"><span>能画出 ggml 图执行与后端切分的流程</span></label>
+      <label class="check-item"><input type="checkbox"><span>能解释 SIMD 解码融合与线程收益封顶的原因</span></label>
+      <label class="check-item"><input type="checkbox"><span>能讲清 -ngl 混合执行的机制与三条调优要领</span></label>
+      <label class="check-item"><input type="checkbox"><span>能说出 context shift 与服务端抢占重算的取舍差异</span></label>
+      <label class="check-item"><input type="checkbox"><span>用 GBNF 写过一个语法约束并跑通</span></label>
+    </div>
+
+    <div class="pager">
+      <button data-goto="c3"><small>← 0x03</small>第 3 章 · GGUF 与量化动物园</button>
+      <button class="next" data-goto="c5"><small>0x05 →</small>第 5 章 · 进阶与生态</button>
+    </div>
+  </div>
+</section>
+
+<!-- ================================================================
+     0x05 第 5 章 · 进阶与生态
+================================================================ -->
+<section class="stage" id="c5">
+  <header class="stage-head">
+    <div class="wrap">
+      <p class="eyebrow">Chapter 5 · 0x05 · Beyond</p>
+      <h1>进阶与生态：从玩具到生产，以及何时收手</h1>
+      <div class="stage-meta">
+        <span>建议时长 <b>长期</b></span>
+        <span>产出 <b>能判断「llama.cpp 够不够」并拆开 Ollama 看过一次</b></span>
+      </div>
+    </div>
+  </header>
+
+  <div class="wrap">
+    <div class="toc">
+      <p class="toc-title">本章内容</p>
+      <ol>
+        <li><a href="#c5-1"><span class="tno">5.1</span>server 的完整武器库</a></li>
+        <li><a href="#c5-2"><span class="tno">5.2</span>何时不该用 llama.cpp</a></li>
+        <li><a href="#c5-3"><span class="tno">5.3</span>Ollama 内幕、源码与贡献</a></li>
+      </ol>
+    </div>
+
+    <p class="lead">llama-server 这几年从演示工具长成了功能完整的本地服务：并发、路由、多模态、嵌入、工具调用一应俱全。本章盘点这套武器库、划清它的能力边界，最后拆开 Ollama 看看壳与核的关系。</p>
+
+    <h2 id="c5-1"><span class="hnum">5.1</span>server 的完整武器库</h2>
+    <div class="table-scroll">
+      <table>
+        <thead><tr><th>能力</th><th>说明</th><th>服务端对照</th></tr></thead>
+        <tbody>
+          <tr><td>并发 slot（<code>-np</code>）</td><td>多请求 continuous batching + 前缀 KV 复用</td><td>vLLM §3.3 的微缩版</td></tr>
+          <tr><td>多模型路由模式</td><td>一个 server 按请求挂载/切换多个 GGUF</td><td>≈ 多模型网关的单机版</td></tr>
+          <tr><td>OpenAI + Anthropic 兼容路由</td><td>chat/completions 双协议、function calling</td><td>对接现有客户端零改造</td></tr>
+          <tr><td>嵌入与重排端点</td><td>embedding / rerank 模型同框架服务</td><td>本地 RAG 全链路不出机器</td></tr>
+          <tr><td>多模态（mtmd）</td><td>视觉模型 GGUF（LLaVA/Qwen-VL 系）</td><td>≈ vLLM §2.3.4 的端侧版</td></tr>
+          <tr><td>WebUI + MCP</td><td>自带聊天界面已是 MCP host——本地模型可调用 MCP 工具</td><td>端侧 agent 的最短路径</td></tr>
+          <tr><td>投机解码 / LoRA 热加载</td><td>draft 模型加速；GGUF LoRA 运行时挂载</td><td>同名概念的端侧实现</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p>一个值得体会的格局：这张表几乎是 vLLM 功能面的「单机镜像」——<strong>两个世界在功能上趋同，在规模假设上分道</strong>。学完四个指南再看这张表，每一行你都能说出背后的机制与出处。</p>
+
+    <h2 id="c5-2"><span class="hnum">5.2</span>何时不该用 llama.cpp</h2>
+    <div class="callout red">
+      <p class="co-title">诚实的边界</p>
+      <ul>
+        <li><strong>高并发服务</strong>：几十并发以上、要 SLO 保障——分页 KV、统一调度、抢占体系是服务端引擎的主场（<a class="xguide" href="vllm.html" data-guide="vllm" data-hash="#c3-1">vLLM 第 3 章</a>），llama.cpp 的 slot 模型撑不起来；</li>
+        <li><strong>多卡大模型</strong>：有 tensor split 但无真正的 TP/EP 通信优化，数百亿级以上多卡部署效率差距明显；</li>
+        <li><strong>吞吐经济学</strong>：数据中心按 token 算成本时，batch 化的服务端引擎每美元产出高一个量级。</li>
+      </ul>
+      <p style="margin-top:8px">口诀：<strong>个人与边缘用它，集群与生意用前三个</strong>——这不是能力高下，是 roofline 两端的分工（第 1 章）。</p>
+    </div>
+
+    <h2 id="c5-3"><span class="hnum">5.3</span>Ollama 内幕、源码与贡献</h2>
+    <ul>
+      <li><strong>Ollama = llama.cpp + 模型管理 + 常驻服务</strong>：Go 写的外壳负责模型仓库（<code>ollama pull</code> 的 registry）、Modelfile（模板/参数打包格式）、进程守护与 API；推理引擎就是内嵌的 llama.cpp/ggml。理解此关系后：Ollama 的性能问题去 llama.cpp 找答案，模型管理体验才是它自己的增值。</li>
+      <li><strong>源码地图</strong>：<code>ggml/</code>（张量库与各后端）、<code>src/llama.cpp</code> 本体（模型加载/图构建/KV 管理）、<code>tools/</code>（cli/server/quantize/perplexity 等工具）、<code>gguf-py/</code>（转换脚本）。C++ 但结构直白，<strong>从 <code>tools/main</code>（llama-cli 主循环）读起</strong>是社区公认的入门路径——一个文件看完 tokenize → 图执行 → 采样全流程。</li>
+      <li><strong>贡献文化</strong>：PR 驱动、CI 覆盖全平台矩阵；新量化类型、新后端、新模型架构是三大贡献热区。项目由 ggml.org 维持全职开发，治理仍是开放社区式——与 vLLM/SGLang 的基金会/实验室模式、TRT-LLM 的厂商模式构成三种开源形态的完整样本。</li>
+    </ul>
+
+    <div class="notes" data-notes="c5">
+      <p class="cl-title">第 5 章 · 我的笔记</p>
+      <textarea placeholder="记下你的理解、疑问、实验数据……内容自动保存在本机浏览器，可在左侧「导出笔记」一键导出为 Markdown。"></textarea>
+    </div>
+
+    <div class="checklist" data-stage="c5">
+      <p class="cl-title">第 5 章 · 完成清单</p>
+      <label class="check-item"><input type="checkbox"><span>用 llama-server 跑通并发、嵌入、语法约束中的至少两项</span></label>
+      <label class="check-item"><input type="checkbox"><span>能对三类场景给出「llama.cpp 够不够」的判断与理由</span></label>
+      <label class="check-item"><input type="checkbox"><span>能拆解 Ollama 的壳核关系（registry/Modelfile/引擎）</span></label>
+      <label class="check-item"><input type="checkbox"><span>读完 tools/main 的主循环，画出端侧版请求流程</span></label>
+      <label class="check-item"><input type="checkbox"><span>能说出三种开源治理形态的差异（社区/实验室/厂商）</span></label>
+    </div>
+
+    <div class="pager">
+      <button data-goto="c4"><small>← 0x04</small>第 4 章 · 运行机制</button>
+      <button class="next" data-goto="s-refs"><small>0x06 →</small>附录 · 资料清单</button>
+    </div>
+  </div>
+</section>
+
+<!-- ================================================================
+     0x06 附录 · 资料清单
+================================================================ -->
+<section class="stage" id="s-refs">
+  <header class="stage-head">
+    <div class="wrap">
+      <p class="eyebrow">Appendix · 0x06 · References</p>
+      <h1>资料清单</h1>
+      <div class="stage-meta"><span>★ 数量代表优先级 · 按章节排序</span></div>
+    </div>
+  </header>
+
+  <div class="wrap">
+    <h2 style="border-top:none; padding-top:0">文档与源码</h2>
+    <div class="table-scroll">
+      <table>
+        <thead><tr><th>资料</th><th>主题</th><th>章节</th><th>优先级</th></tr></thead>
+        <tbody>
+          <tr><td><a class="ref" href="https://github.com/ggml-org/llama.cpp">github.com/ggml-org/llama.cpp</a></td><td>源码、docs/ 目录、discussions（大量高质量技术贴）</td><td>全书</td><td>★★★</td></tr>
+          <tr><td><a class="ref" href="https://github.com/ggml-org/ggml/blob/master/docs/gguf.md">GGUF 规范</a></td><td>文件格式的权威定义</td><td>3</td><td>★★★</td></tr>
+          <tr><td><a class="ref" href="https://github.com/ggml-org/llama.cpp/pull/1684">k-quants PR (#1684)</a></td><td>K-quant 超块设计的原始讨论——传奇 PR 本体</td><td>3</td><td>★★☆</td></tr>
+          <tr><td><a class="ref" href="https://github.com/ggml-org/llama.cpp/tree/master/tools/server">llama-server 文档</a></td><td>server 全部端点与参数</td><td>5</td><td>★★☆</td></tr>
+          <tr><td><a class="ref" href="https://github.com/ggml-org/ggml">ggml 仓库</a></td><td>张量库与后端抽象</td><td>4</td><td>★☆☆</td></tr>
+          <tr><td><a class="ref" href="https://github.com/ollama/ollama">Ollama 源码</a></td><td>壳与核关系的实证阅读</td><td>5</td><td>★☆☆</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h2>与其他指南共用的基础</h2>
+    <p>推理物理、量化算法谱系、continuous batching、投机原理——见 <a class="xguide" href="vllm.html" data-guide="vllm">vLLM 指南</a>。学习闭环建议：本指南学完后重读 vLLM §1.4（roofline）——从端侧回望，「batch 是唯一杠杆」这句话会有全新的重量。</p>
+
+    <h2>术语表</h2>
+    <p>正文里带<span class="term" data-tip="就像这样——鼠标悬停（或点击）即可看到解释。">虚线下划线</span>的词可悬停查看解释；此处为本指南新增术语。</p>
+    <div id="glossary"></div>
+
+    <div class="callout">
+      <p class="co-title">保持更新的姿势</p>
+      <p>llama.cpp 是滚动开发（按 build 号，无大版本仪式感），跟进方式独特：<strong>盯 PR 和 discussions 而非 release notes</strong>——新量化类型、新后端、性能大改都以 PR 讨论串形式先出现。GGUF 格式与量化谱系是最稳定的知识层。</p>
+    </div>
+
+    <div class="pager">
+      <button data-goto="c5"><small>← 0x05</small>第 5 章 · 进阶与生态</button>
+      <button class="next" data-goto="s-home"><small>0x00 →</small>回到导览</button>
+    </div>
+  </div>
+</section>
+
+</main>
+</div>
+
+<button id="rail-open" class="rail-open" title="展开侧边栏" aria-label="展开侧边栏">☰</button>
+<a id="hub-fab" class="hub-fab" href="index.html">⌂ 学习中心</a>
+
+<button id="cmt-btn" type="button">✎ 评论</button>
+<div id="cmt-pop">
+  <div class="cp-quote" id="cp-quote"></div>
+  <textarea id="cp-text" placeholder="写下你的评论……"></textarea>
+  <div class="cp-row">
+    <button class="btn cp-del" id="cp-del" type="button">删除</button>
+    <button class="btn" id="cp-cancel" type="button">取消</button>
+    <button class="btn primary" id="cp-save" type="button">保存</button>
+  </div>
+</div>
+
+<style>
+  /* ===== 动画内部样式 ===== */
+  .demo-narr {
+    font-family: var(--font-mono); font-size: 12.5px; line-height: 1.6;
+    color: var(--ink); min-height: 1.7em; margin-top: 14px;
+    padding-left: 10px; border-left: 2px solid var(--gold);
+  }
+  .hatch {
+    background-image: repeating-linear-gradient(45deg, var(--line) 0 3px, transparent 3px 7px) !important;
+    background-color: transparent !important;
+  }
+
+  /* prefill/decode */
+  .pd-row { display: grid; grid-template-columns: 78px 1fr; align-items: center; gap: 12px; margin-bottom: 10px; }
+  .pd-lab { font-family: var(--font-mono); font-size: 11px; letter-spacing: .07em; color: var(--muted); text-align: right; }
+  .pd-tokens { display: flex; gap: 5px; flex-wrap: wrap; }
+  .pd-tk {
+    min-width: 34px; height: 34px; padding: 0 7px; border-radius: 7px;
+    display: grid; place-items: center;
+    font-family: var(--font-mono); font-size: 12px; font-weight: 600;
+    background: var(--paper); border: 1px dashed var(--line); color: transparent;
+    transition: all .35s ease;
+  }
+  .pd-tk.on-teal { background: var(--teal); border-color: var(--teal); color: #fff; border-style: solid; }
+  .pd-tk.on-gold { background: var(--gold); border-color: var(--gold); color: #1A1205; border-style: solid; }
+  .pd-kv { display: flex; gap: 4px; flex-wrap: wrap; }
+  .pd-cell {
+    width: 20px; height: 26px; border-radius: 4px;
+    background: var(--paper); border: 1px dashed var(--line);
+    transition: all .3s ease;
+  }
+  .pd-cell.on-teal { background: var(--teal); border-color: var(--teal); border-style: solid; }
+  .pd-cell.on-gold { background: var(--gold); border-color: var(--gold); border-style: solid; }
+  .pd-cell.read { box-shadow: 0 0 0 2px var(--gold); }
+
+  /* paged 对比 */
+  .pg-duel { display: grid; grid-template-columns: 1fr 1fr; gap: 20px; margin-top: 6px; }
+  @media (max-width: 700px) { .pg-duel { grid-template-columns: 1fr; } }
+  .pg-panel { border: 1px solid var(--line); border-radius: 10px; padding: 14px 14px 12px; transition: border-color .3s, box-shadow .3s; }
+  .pg-panel.fail { border-color: var(--red); box-shadow: 0 0 0 3px color-mix(in srgb, var(--red) 25%, transparent); }
+  .pg-title { font-family: var(--font-mono); font-size: 11.5px; letter-spacing: .08em; color: var(--muted); margin-bottom: 10px; }
+  .pg-grid { display: grid; grid-template-columns: repeat(8, 1fr); gap: 4px; max-width: 260px; }
+  .pg-cell { aspect-ratio: 1; border-radius: 3px; background: var(--paper); border: 1px solid var(--line); transition: background .35s, border-color .35s; }
+  .pg-blocks { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; max-width: 300px; }
+  .pg-block { display: grid; grid-template-columns: repeat(4, 1fr); gap: 2px; padding: 3px; border: 1px solid var(--line); border-radius: 5px; }
+  .pg-block .pg-cell { border: none; border-radius: 2px; }
+  .c-gold { background: var(--gold) !important; }
+  .c-teal { background: var(--teal) !important; }
+  .c-purple { background: var(--purple) !important; }
+  .c-green { background: var(--green) !important; }
+  .pg-stat { font-family: var(--font-mono); font-size: 12px; color: var(--muted); margin-top: 10px; font-variant-numeric: tabular-nums; }
+  .pg-stat b { color: var(--ink); }
+
+  /* continuous batching */
+  .cb-panel { margin-top: 14px; }
+  .cb-title { font-family: var(--font-mono); font-size: 11.5px; letter-spacing: .08em; color: var(--muted); margin-bottom: 8px; }
+  .cb-row { display: grid; grid-template-columns: 58px repeat(20, 1fr); gap: 3px; margin-bottom: 3px; align-items: center; }
+  .cb-lab { font-family: var(--font-mono); font-size: 10.5px; color: var(--muted); }
+  .cb-cell { aspect-ratio: 1 / 1.15; border-radius: 2.5px; background: var(--paper); border: 1px solid var(--line); transition: background .25s; }
+  .cb-cell.fill-gold { background: var(--gold); border-color: var(--gold); }
+  .cb-cell.fill-teal { background: var(--teal); border-color: var(--teal); }
+  .cb-cell.fill-idle { border-style: dashed; background-image: repeating-linear-gradient(45deg, var(--line) 0 2.5px, transparent 2.5px 6px); }
+  .cb-stat { font-family: var(--font-mono); font-size: 12px; color: var(--muted); margin-top: 6px; font-variant-numeric: tabular-nums; }
+  .cb-stat b { color: var(--ink); }
+
+  /* prefix caching */
+  .pfx-pool { display: flex; gap: 8px; align-items: center; margin-bottom: 16px; flex-wrap: wrap; }
+  .pfx-pool-lab { font-family: var(--font-mono); font-size: 11px; color: var(--muted); margin-right: 4px; }
+  .pfx-pb {
+    width: 52px; height: 34px; border-radius: 7px;
+    border: 1.5px dashed var(--line); background: var(--paper);
+    display: grid; place-items: center;
+    font-family: var(--font-mono); font-size: 10.5px; color: var(--muted);
+    transition: all .35s ease;
+  }
+  .pfx-pb.cached { background: var(--gold); border-color: var(--gold); border-style: solid; color: #1A1205; font-weight: 700; }
+  .pfx-pb.hit { box-shadow: 0 0 0 3px color-mix(in srgb, var(--gold) 40%, transparent); }
+  .pfx-row { display: grid; grid-template-columns: 58px 1fr auto; gap: 10px; align-items: center; margin-bottom: 9px; opacity: .35; transition: opacity .4s; }
+  .pfx-row.live { opacity: 1; }
+  .pfx-lab { font-family: var(--font-mono); font-size: 11px; color: var(--muted); }
+  .pfx-cells { display: flex; gap: 6px; flex-wrap: wrap; }
+  .pfx-c {
+    min-width: 56px; height: 32px; padding: 0 8px; border-radius: 7px;
+    border: 1.5px dashed var(--line); background: var(--paper);
+    display: grid; place-items: center;
+    font-family: var(--font-mono); font-size: 10.5px; color: transparent;
+    transition: all .35s ease;
+  }
+  .pfx-c.compute-gold { background: var(--gold); border-color: var(--gold); border-style: solid; color: #1A1205; font-weight: 600; }
+  .pfx-c.compute-teal { background: var(--teal); border-color: var(--teal); border-style: solid; color: #fff; font-weight: 600; }
+  .pfx-c.reuse { background: var(--gold-soft); border: 1.5px solid var(--gold); color: var(--gold-ink); font-weight: 600; }
+  .pfx-note { font-family: var(--font-mono); font-size: 11px; color: var(--muted); white-space: nowrap; }
+
+  /* speculative decoding */
+  .sd-row { display: grid; grid-template-columns: 96px 1fr; align-items: center; gap: 12px; margin-bottom: 12px; }
+  .sd-lab { font-family: var(--font-mono); font-size: 11px; letter-spacing: .06em; color: var(--muted); text-align: right; }
+  .sd-cells { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; }
+  .sd-tk {
+    min-width: 46px; height: 34px; padding: 0 9px; border-radius: 7px;
+    display: grid; place-items: center;
+    font-family: var(--font-mono); font-size: 12px; font-weight: 600;
+    background: var(--paper); border: 1.5px dashed var(--line); color: transparent;
+    transition: all .35s ease;
+  }
+  .sd-tk.ctx { background: var(--teal); border-color: var(--teal); border-style: solid; color: #fff; }
+  .sd-tk.draft { background: color-mix(in srgb, var(--muted) 18%, var(--paper)); border-color: var(--muted); color: var(--ink); }
+  .sd-tk.ver { box-shadow: 0 0 0 3px color-mix(in srgb, var(--teal) 45%, transparent); }
+  .sd-tk.ok { background: var(--green); border-color: var(--green); border-style: solid; color: #fff; }
+  .sd-tk.bad { background: var(--red); border-color: var(--red); border-style: solid; color: #fff; text-decoration: line-through; }
+  .sd-tk.fix { background: var(--gold); border-color: var(--gold); border-style: solid; color: #1A1205; }
+  .sd-tk.gone { opacity: .18; }
+
+  /* ===== llama.cpp 动画 ===== */
+  .qp-row { display: flex; gap: 5px; flex-wrap: wrap; margin-bottom: 9px; align-items: center; }
+  .qp-lab { font-family: var(--font-mono); font-size: 11px; color: var(--muted); width: 112px; text-align: right; flex: none; }
+  .qp-c {
+    min-width: 46px; height: 30px; border-radius: 6px; display: grid; place-items: center;
+    font-family: var(--font-mono); font-size: 11.5px; background: var(--paper);
+    border: 1.5px solid var(--line); transition: all .3s;
+  }
+  .qp-c.mx { border-color: var(--gold); background: var(--gold-soft); color: var(--gold-ink); font-weight: 700; }
+  .qp-c.code { background: var(--teal); border-color: var(--teal); color: #fff; font-weight: 600; }
+  .qp-scale { font-family: var(--font-mono); font-size: 12.5px; color: var(--gold-ink); opacity: 0; transition: opacity .4s; }
+  .qp-pack {
+    display: flex; height: 28px; border-radius: 7px; overflow: hidden; opacity: 0;
+    transition: opacity .4s; border: 1px solid var(--line); width: min(320px, 100%);
+    font-family: var(--font-mono); font-size: 11px;
+  }
+  .qp-pack .ps { background: var(--gold); color: #1A1205; flex: 0 0 34%; display: grid; place-items: center; }
+  .qp-pack .pc { background: var(--teal); color: #fff; flex: 1; display: grid; place-items: center; }
+  .ol-zone {
+    border: 1.5px dashed var(--line); border-radius: 10px; padding: 10px 12px;
+    margin-bottom: 10px; min-height: 50px; display: flex; gap: 6px; flex-wrap: wrap; align-items: center;
+  }
+  .ol-zone .z-lab { font-family: var(--font-mono); font-size: 11px; color: var(--muted); width: 44px; flex: none; }
+  .ol-chip {
+    padding: 3px 10px; border-radius: 6px; font-family: var(--font-mono); font-size: 11.5px;
+    background: var(--paper); border: 1.5px solid var(--line); transition: all .3s; color: var(--ink);
+  }
+  .ol-chip.gpu { background: var(--gold); border-color: var(--gold); color: #1A1205; font-weight: 600; }
+  .ol-chip.kv { border-color: var(--teal); color: var(--teal-ink); }
+  .ol-chip.kv.gpu { background: var(--teal); border-color: var(--teal); color: #fff; }
+  .ol-vram { display: inline-block; height: 9px; background: var(--line); border-radius: 5px; overflow: hidden; width: 160px; }
+  .ol-vram i { display: block; height: 100%; width: 0; background: var(--gold); transition: width .5s; }
+</style>
+
+<script>
+(function () {
+  "use strict";
+  var REDUCED = false;
+  try { REDUCED = window.matchMedia("(prefers-reduced-motion: reduce)").matches; } catch (e) {}
+
+  /* ============ 主题切换 ============ */
+  var THEME_KEY = "vllm-study-theme";
+  var seg = document.getElementById("theme-seg");
+  function applyTheme(v) {
+    if (v === "light" || v === "dark") document.documentElement.setAttribute("data-theme", v);
+    else document.documentElement.removeAttribute("data-theme");
+    seg.querySelectorAll("button").forEach(function (b) {
+      b.classList.toggle("on", b.getAttribute("data-theme-set") === (v || "auto"));
+    });
+  }
+  var savedTheme = "auto";
+  try { savedTheme = localStorage.getItem(THEME_KEY) || "auto"; } catch (e) {}
+  applyTheme(savedTheme);
+  seg.addEventListener("click", function (ev) {
+    var b = ev.target.closest("[data-theme-set]");
+    if (!b) return;
+    var v = b.getAttribute("data-theme-set");
+    try { localStorage.setItem(THEME_KEY, v); } catch (e) {}
+    applyTheme(v);
+  });
+
+  /* ============ 章节导航 ============ */
+  var stages = document.querySelectorAll(".stage");
+  var navItems = document.querySelectorAll(".rail .nav-item");
+  function showStage(id) {
+    stages.forEach(function (s) { s.classList.toggle("active", s.id === id); });
+    navItems.forEach(function (n) { n.classList.toggle("active", n.getAttribute("data-goto") === id); });
+    stopAllAnims();
+    window.scrollTo(0, 0);
+    try { history.replaceState(null, "", "#" + id); } catch (e) {}
+  }
+  document.addEventListener("click", function (ev) {
+    var t = ev.target.closest("[data-goto]");
+    if (t) showStage(t.getAttribute("data-goto"));
+  });
+  (function initHash() {
+    var h = location.hash.slice(1);
+    if (!h) return;
+    var el = document.getElementById(h);
+    if (!el) return;
+    var st = el.closest(".stage");
+    if (!st) return;
+    showStage(st.id);
+    if (st.id !== h) setTimeout(function () { el.scrollIntoView(); }, 0);
+  })();
+
+  /* ============ 进度保存 ============ */
+  var LS_KEY = "lcpp-study-progress";
+  function loadProgress() {
+    try { return JSON.parse(localStorage.getItem(LS_KEY)) || {}; } catch (e) { return {}; }
+  }
+  function saveProgress(p) {
+    try { localStorage.setItem(LS_KEY, JSON.stringify(p)); } catch (e) {}
+  }
+  var progress = loadProgress();
+  var lists = document.querySelectorAll(".checklist[data-stage]");
+  lists.forEach(function (list) {
+    var sid = list.getAttribute("data-stage");
+    var boxes = list.querySelectorAll("input[type=checkbox]");
+    var saved = progress[sid] || [];
+    boxes.forEach(function (b, i) {
+      b.checked = !!saved[i];
+      b.addEventListener("change", function () {
+        var arr = [];
+        boxes.forEach(function (bb) { arr.push(bb.checked); });
+        progress[sid] = arr;
+        saveProgress(progress);
+        renderProgress();
+      });
+    });
+  });
+  function renderProgress() {
+    var total = 0, done = 0;
+    lists.forEach(function (list) {
+      var sid = list.getAttribute("data-stage");
+      var boxes = list.querySelectorAll("input[type=checkbox]");
+      var holder = document.querySelector('.nav-blocks[data-blocks="' + sid + '"]');
+      if (holder) holder.innerHTML = "";
+      boxes.forEach(function (b) {
+        total++;
+        if (b.checked) done++;
+        if (holder) {
+          var i = document.createElement("i");
+          if (b.checked) i.className = "done";
+          holder.appendChild(i);
+        }
+      });
+    });
+    var el = document.getElementById("progress-total");
+    if (el) el.textContent = done + " / " + total;
+  }
+  renderProgress();
+
+  /* ============ 章末笔记 ============ */
+  var NOTES_KEY = "lcpp-study-notes";
+  var CH_TITLES = {
+    c1: "第 1 章 · 端侧哲学与生态", c2: "第 2 章 · 上手与构建", c3: "第 3 章 · GGUF 与量化动物园",
+    c4: "第 4 章 · 运行机制", c5: "第 5 章 · 进阶与生态"
+  };
+  function loadNotes() {
+    try { return JSON.parse(localStorage.getItem(NOTES_KEY)) || {}; } catch (e) { return {}; }
+  }
+  var notesData = loadNotes();
+  var noteAreas = document.querySelectorAll(".notes[data-notes] textarea");
+  noteAreas.forEach(function (ta) {
+    var cid = ta.closest(".notes").getAttribute("data-notes");
+    ta.value = notesData[cid] || "";
+    ta.addEventListener("input", function () {
+      notesData[cid] = ta.value;
+      try { localStorage.setItem(NOTES_KEY, JSON.stringify(notesData)); } catch (e) {}
+    });
+  });
+
+  /* ============ 术语提示与术语表 ============ */
+  var TERMS = [
+    { g: "gg", t: "ggml", d: "Georgi Gerganov 的零依赖 C 张量库——llama.cpp/whisper.cpp 的共同底座，自带 SIMD/Metal/CUDA/Vulkan 后端与全套量化类型。" },
+    { g: "gg", t: "GGUF", d: "GGML Universal Format——自描述的单文件模型格式：元数据（含 tokenizer、chat template）+ 张量表 + 页对齐数据区，为 mmap 与分发而生。" },
+    { g: "gg", t: "mmap", d: "内存映射——把文件直接映射为进程地址空间，加载即建映射（秒级），多进程共享同一份物理内存；GGUF 数据区按页对齐正是为它设计。" },
+    { g: "gg", t: "ggerganov", d: "Georgi Gerganov——ggml/llama.cpp/whisper.cpp 的作者，用一己之力点燃本地 AI 运动的保加利亚工程师，现主持 ggml.org。" },
+    { g: "q", t: "K-quant", d: "2023 年中引入的第二代量化：256 权重超块内 8 个子块，子块 scale 再被 6-bit 量化（scale 的 scale）——同位宽下精度显著更高；_S/_M/_L 是混合精度档位。" },
+    { g: "q", t: "i-quants", d: "第三代极限压缩量化（IQ 前缀）：码本/格点向量量化思想 + 通常配合 imatrix，把 2~3 bit 做到可用；解码稍慢于 K 系。" },
+    { g: "q", t: "imatrix", d: "importance matrix——用代表性文本统计各权重的激活加权重要性，量化时优先保护重要权重；思想与 AWQ 同源，低位宽收益显著。" },
+    { g: "q", t: "困惑度", d: "perplexity——语言模型对文本的平均惊讶程度；llama-perplexity 工具是量化质量的标准烟雾测试，但硬验收要靠真实任务样本。" },
+    { g: "sys", t: "SIMD", d: "Single Instruction Multiple Data——一条指令同时处理多个数据的 CPU 向量指令；llama.cpp 的 CPU 路径靠它把量化解码与乘加融合到极致。" },
+    { g: "sys", t: "AVX", d: "x86 的 SIMD 指令集家族（AVX2/AVX-512）——Intel/AMD CPU 上的向量算力来源，构建时自动检测。" },
+    { g: "sys", t: "NEON", d: "ARM 的 SIMD 指令集——Apple Silicon 与手机芯片上的向量算力来源。" },
+    { g: "sys", t: "Metal", d: "Apple 的 GPU 编程框架——llama.cpp 在 Mac 上的默认后端；统一内存架构让 CPU/GPU 共享权重、无搬运边界。" },
+    { g: "sys", t: "Vulkan", d: "跨厂商的底层图形/计算 API——llama.cpp 用它覆盖 AMD/Intel/移动 GPU，「任何机器」承诺的关键一块。" },
+    { g: "sys", t: "context shift", d: "上下文写满时丢弃最旧 token 的 KV 并整体平移的机制——长对话不必重算全文；服务端引擎通常用抢占重算替代。" },
+    { g: "sys", t: "slot", d: "llama-server 的并发单元——每个 slot 持有一段上下文预算，请求间做 continuous batching 与公共前缀 KV 复用。" },
+    { g: "sys", t: "GBNF", d: "GGML BNF——llama.cpp 的语法约束解码格式：用 BNF 定义合法输出，逐 token 屏蔽非法选项；结构化输出的鼻祖实现。" },
+    { g: "eco", t: "Ollama", d: "最流行的 llama.cpp 封装：Go 外壳提供模型仓库（ollama pull）、Modelfile 打包与常驻服务；推理内核即 llama.cpp/ggml。" },
+    { g: "eco", t: "Modelfile", d: "Ollama 的模型打包描述文件——指定基础 GGUF、chat 模板、默认参数，类似 Dockerfile 之于镜像。" },
+    { g: "eco", t: "LM Studio", d: "桌面端本地模型 GUI（闭源免费）——引擎同为 llama.cpp，主打图形化模型管理与聊天界面。" },
+    { g: "eco", t: "llamafile", d: "Mozilla 的单文件发行方案——把 llama.cpp 与 GGUF 打进一个跨平台可执行文件，双击即用。" },
+    { g: "eco", t: "MCP", d: "Model Context Protocol——Anthropic 提出的模型-工具连接协议；llama-server 的 WebUI 已是 MCP host，本地模型可调用外部工具。" }
+  ];
+  var TERM_GROUPS = { gg: "GGML 生态核心", q: "量化", sys: "系统与硬件", eco: "应用与协议" };
+  var TERM_SKIP = "pre, code, a, h1, h2, h3, button, textarea, svg, .toc, .chips, .eyebrow, .term, .cmt-pop";
+  function wrapTerms(stage) {
+    TERMS.forEach(function (term) {
+      var walker = document.createTreeWalker(stage, NodeFilter.SHOW_TEXT, {
+        acceptNode: function (n) {
+          var p = n.parentElement;
+          if (!p || p.closest(TERM_SKIP)) return NodeFilter.FILTER_REJECT;
+          return NodeFilter.FILTER_ACCEPT;
+        }
+      });
+      var isLatin = /^[\x20-\x7E]+$/.test(term.t);
+      var node;
+      while ((node = walker.nextNode())) {
+        var txt = node.nodeValue, idx = -1;
+        if (isLatin) {
+          var esc = term.t.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+          var m = new RegExp("(^|[^A-Za-z0-9_])(" + esc + ")(?![A-Za-z0-9_])").exec(txt);
+          if (m) idx = m.index + m[1].length;
+        } else {
+          idx = txt.indexOf(term.t);
+        }
+        if (idx < 0) continue;
+        var target = node.splitText(idx);
+        target.splitText(term.t.length);
+        var span = document.createElement("span");
+        span.className = "term";
+        span.setAttribute("data-tip", term.d);
+        target.parentNode.insertBefore(span, target);
+        span.appendChild(target);
+        break;
+      }
+    });
+  }
+  document.querySelectorAll(".stage").forEach(wrapTerms);
+  (function renderGlossary() {
+    var host = document.getElementById("glossary");
+    if (!host) return;
+    Object.keys(TERM_GROUPS).forEach(function (g) {
+      var terms = TERMS.filter(function (t) { return t.g === g; });
+      if (!terms.length) return;
+      var h = document.createElement("h3");
+      h.textContent = TERM_GROUPS[g];
+      host.appendChild(h);
+      var scroll = document.createElement("div");
+      scroll.className = "table-scroll";
+      var rows = terms.map(function (t) {
+        return "<tr><td style='white-space:nowrap;font-weight:650'>" + t.t + "</td><td>" + t.d + "</td></tr>";
+      }).join("");
+      scroll.innerHTML = "<table><tbody>" + rows + "</tbody></table>";
+      host.appendChild(scroll);
+    });
+  })();
+  document.addEventListener("click", function (ev) {
+    var t = ev.target.closest(".term");
+    document.querySelectorAll(".term.open").forEach(function (x) { if (x !== t) x.classList.remove("open"); });
+    if (t) t.classList.toggle("open");
+  });
+
+  /* ============ 行内评论 ============ */
+  var CMT_KEY = "lcpp-study-comments";
+  var cmtData;
+  try { cmtData = JSON.parse(localStorage.getItem(CMT_KEY)) || []; } catch (e) { cmtData = []; }
+  function saveComments() { try { localStorage.setItem(CMT_KEY, JSON.stringify(cmtData)); } catch (e) {} }
+  var CMT_SKIP = "textarea, input, button, svg, .cmt-pop, .notes, [id^='anim-']";
+  function cmtTextNodes(stage) {
+    var out = [], cum = 0;
+    var walker = document.createTreeWalker(stage, NodeFilter.SHOW_TEXT, {
+      acceptNode: function (n) {
+        var p = n.parentElement;
+        if (!p || p.closest(CMT_SKIP)) return NodeFilter.FILTER_REJECT;
+        return NodeFilter.FILTER_ACCEPT;
+      }
+    });
+    var node;
+    while ((node = walker.nextNode())) { out.push({ n: node, start: cum }); cum += node.nodeValue.length; }
+    return out;
+  }
+  function stageText(stage) {
+    return cmtTextNodes(stage).map(function (x) { return x.n.nodeValue; }).join("");
+  }
+  function wrapCmtRange(stage, a, b, id) {
+    var nodes = cmtTextNodes(stage), marks = [];
+    for (var i = 0; i < nodes.length; i++) {
+      var st = nodes[i].start, n = nodes[i].n, en = st + n.nodeValue.length;
+      if (en <= a) continue;
+      if (st >= b) break;
+      var s = Math.max(a, st) - st, e = Math.min(b, en) - st;
+      if (e <= s) continue;
+      var target = n;
+      if (s > 0) target = target.splitText(s);
+      if (e - s < target.nodeValue.length) target.splitText(e - s);
+      var m = document.createElement("mark");
+      m.className = "cmt-mark";
+      m.setAttribute("data-cid", id);
+      target.parentNode.insertBefore(m, target);
+      m.appendChild(target);
+      marks.push(m);
+    }
+    return marks;
+  }
+  function unwrapCmt(id) {
+    document.querySelectorAll('.cmt-mark[data-cid="' + id + '"]').forEach(function (m) {
+      var p = m.parentNode;
+      while (m.firstChild) p.insertBefore(m.firstChild, m);
+      p.removeChild(m);
+      p.normalize();
+    });
+  }
+  (function restoreComments() {
+    cmtData.forEach(function (c) {
+      var stage = document.getElementById(c.stage);
+      if (!stage) return;
+      var full = stageText(stage), a = c.start;
+      if (full.substr(a, c.text.length) !== c.text) {
+        a = full.indexOf(c.text);
+        if (a < 0) return;
+        c.start = a;
+      }
+      wrapCmtRange(stage, a, a + c.text.length, c.id);
+    });
+    saveComments();
+  })();
+  var cmtBtn = document.getElementById("cmt-btn");
+  var cmtPop = document.getElementById("cmt-pop");
+  var cpText = document.getElementById("cp-text"), cpQuote = document.getElementById("cp-quote");
+  var pendingCmt = null, editingId = null;
+  function hideCmtBtn() { cmtBtn.style.display = "none"; }
+  function closePop(discardPending) {
+    if (discardPending && pendingCmt) { unwrapCmt(pendingCmt.id); }
+    pendingCmt = null; editingId = null;
+    cmtPop.style.display = "none";
+  }
+  function openPop(rect, value, quote, isNew) {
+    cpQuote.textContent = "“" + (quote.length > 64 ? quote.slice(0, 64) + "…" : quote) + "”";
+    cpText.value = value;
+    document.getElementById("cp-del").style.display = isNew ? "none" : "";
+    cmtPop.style.display = "block";
+    var w = Math.min(340, window.innerWidth * 0.88);
+    cmtPop.style.left = Math.min(window.innerWidth - w - 10, Math.max(8, rect.left)) + "px";
+    cmtPop.style.top = Math.min(window.innerHeight - 210, rect.bottom + 8) + "px";
+    cpText.focus();
+  }
+  document.addEventListener("mouseup", function (ev) {
+    if (ev.target && ev.target.closest && ev.target.closest("#cmt-pop, #cmt-btn")) return;
+    setTimeout(function () {
+      var sel = window.getSelection();
+      if (!sel || sel.isCollapsed || !sel.rangeCount) { hideCmtBtn(); return; }
+      var range = sel.getRangeAt(0), text = sel.toString();
+      if (text.trim().length < 2 || text.length > 800) { hideCmtBtn(); return; }
+      var sc = range.startContainer, ec = range.endContainer;
+      if (sc.nodeType !== 3 || ec.nodeType !== 3) { hideCmtBtn(); return; }
+      var st1 = sc.parentElement && sc.parentElement.closest(".stage.active");
+      var st2 = ec.parentElement && ec.parentElement.closest(".stage.active");
+      if (!st1 || st1 !== st2) { hideCmtBtn(); return; }
+      if (sc.parentElement.closest(CMT_SKIP) || ec.parentElement.closest(CMT_SKIP)) { hideCmtBtn(); return; }
+      var rect = range.getBoundingClientRect();
+      cmtBtn.style.display = "block";
+      cmtBtn.style.left = Math.min(window.innerWidth - 92, Math.max(8, rect.left + rect.width / 2 - 34)) + "px";
+      cmtBtn.style.top = Math.max(8, rect.top - 40) + "px";
+      cmtBtn._range = range.cloneRange();
+    }, 0);
+  });
+  window.addEventListener("scroll", hideCmtBtn, { passive: true });
+  cmtBtn.addEventListener("mousedown", function (ev) { ev.preventDefault(); });
+  cmtBtn.addEventListener("click", function () {
+    var range = cmtBtn._range;
+    hideCmtBtn();
+    if (!range) return;
+    var stage = range.startContainer.parentElement.closest(".stage");
+    if (!stage) return;
+    var nodes = cmtTextNodes(stage), a = -1, b = -1;
+    for (var i = 0; i < nodes.length; i++) {
+      if (nodes[i].n === range.startContainer) a = nodes[i].start + range.startOffset;
+      if (nodes[i].n === range.endContainer) b = nodes[i].start + range.endOffset;
+    }
+    if (a < 0 || b <= a) return;
+    var text = stageText(stage).slice(a, b);
+    var id = "c" + Date.now().toString(36);
+    var marks = wrapCmtRange(stage, a, b, id);
+    if (!marks.length) return;
+    try { window.getSelection().removeAllRanges(); } catch (e) {}
+    pendingCmt = { id: id, stage: stage.id, start: a, text: text, comment: "", ts: Date.now() };
+    openPop(marks[0].getBoundingClientRect(), "", text, true);
+  });
+  document.addEventListener("click", function (ev) {
+    var m = ev.target.closest(".cmt-mark");
+    if (!m) return;
+    if (pendingCmt) closePop(true);
+    var id = m.getAttribute("data-cid");
+    var c = null;
+    cmtData.forEach(function (x) { if (x.id === id) c = x; });
+    if (!c) return;
+    editingId = id;
+    openPop(m.getBoundingClientRect(), c.comment, c.text, false);
+  });
+  document.getElementById("cp-save").addEventListener("click", function () {
+    var val = cpText.value.trim();
+    if (pendingCmt) {
+      if (!val) { closePop(true); return; }
+      pendingCmt.comment = val;
+      cmtData.push(pendingCmt);
+      pendingCmt = null;
+      saveComments();
+    } else if (editingId) {
+      cmtData.forEach(function (x) { if (x.id === editingId) x.comment = val; });
+      saveComments();
+    }
+    closePop(false);
+  });
+  document.getElementById("cp-cancel").addEventListener("click", function () { closePop(true); });
+  document.getElementById("cp-del").addEventListener("click", function () {
+    if (editingId) {
+      cmtData = cmtData.filter(function (x) { return x.id !== editingId; });
+      saveComments();
+      unwrapCmt(editingId);
+    }
+    closePop(false);
+  });
+  document.addEventListener("mousedown", function (ev) {
+    if (cmtPop.style.display === "block" &&
+        !ev.target.closest("#cmt-pop") && !ev.target.closest(".cmt-mark")) {
+      closePop(true);
+    }
+  });
+  document.addEventListener("keydown", function (ev) {
+    if (ev.key === "Escape") { closePop(true); hideCmtBtn(); }
+  });
+
+  /* ============ 数据管理：导出 / 清除 ============ */
+  function exportNotes() {
+    var lines = ["# llama.cpp 学习笔记", "", "> 由 llama.cpp 学习指南导出", ""];
+    Object.keys(CH_TITLES).forEach(function (cid) {
+      var list = document.querySelector('.checklist[data-stage="' + cid + '"]');
+      var note = (notesData[cid] || "").trim();
+      lines.push("## " + CH_TITLES[cid], "");
+      if (list) {
+        list.querySelectorAll(".check-item").forEach(function (item) {
+          var checked = item.querySelector("input").checked;
+          lines.push("- [" + (checked ? "x" : " ") + "] " + item.querySelector("span").textContent);
+        });
+        lines.push("");
+      }
+      if (note) { lines.push("### 笔记", "", note, ""); }
+      var chCmts = cmtData.filter(function (c) { return c.stage === cid && c.comment; });
+      if (chCmts.length) {
+        lines.push("### 行内评论", "");
+        chCmts.forEach(function (c) {
+          lines.push("- **引文**：" + c.text.replace(/\s+/g, " "));
+          lines.push("  - **评论**：" + c.comment.replace(/\n/g, " "));
+        });
+        lines.push("");
+      }
+    });
+    var otherCmts = cmtData.filter(function (c) { return !CH_TITLES[c.stage] && c.comment; });
+    if (otherCmts.length) {
+      lines.push("## 其他页面的评论", "");
+      otherCmts.forEach(function (c) {
+        lines.push("- **引文**：" + c.text.replace(/\s+/g, " "));
+        lines.push("  - **评论**：" + c.comment.replace(/\n/g, " "));
+      });
+      lines.push("");
+    }
+    var md = lines.join("\n");
+    var a = document.createElement("a");
+    a.href = "data:text/markdown;charset=utf-8," + encodeURIComponent(md);
+    a.download = "llamacpp-study-notes.md";
+    document.body.appendChild(a); a.click(); a.remove();
+  }
+  function clearProgress() {
+    try { localStorage.removeItem(LS_KEY); } catch (e) {}
+    progress = {};
+    lists.forEach(function (list) {
+      list.querySelectorAll("input[type=checkbox]").forEach(function (b) { b.checked = false; });
+    });
+    renderProgress();
+  }
+  function clearAll() {
+    try {
+      localStorage.removeItem(LS_KEY);
+      localStorage.removeItem(NOTES_KEY);
+      localStorage.removeItem(THEME_KEY);
+      localStorage.removeItem(CMT_KEY);
+    } catch (e) {}
+    cmtData.forEach(function (c) { unwrapCmt(c.id); });
+    cmtData = [];
+    progress = {}; notesData = {};
+    lists.forEach(function (list) {
+      list.querySelectorAll("input[type=checkbox]").forEach(function (b) { b.checked = false; });
+    });
+    noteAreas.forEach(function (ta) { ta.value = ""; });
+    renderProgress();
+    applyTheme("auto");
+  }
+  /* 危险操作用「二次点击确认」（沙箱环境里 confirm() 可能被禁用） */
+  function armConfirm(btn, action) {
+    if (!btn) return;
+    var armed = false, timer = null, label = btn.textContent;
+    btn.addEventListener("click", function () {
+      if (armed) {
+        clearTimeout(timer); armed = false;
+        btn.textContent = label; btn.style.color = ""; btn.style.borderColor = "";
+        action();
+      } else {
+        armed = true;
+        btn.textContent = "再点一次确认";
+        btn.style.color = "var(--red)"; btn.style.borderColor = "var(--red)";
+        timer = setTimeout(function () {
+          armed = false; btn.textContent = label;
+          btn.style.color = ""; btn.style.borderColor = "";
+        }, 4000);
+      }
+    });
+  }
+  var btnE = document.getElementById("btn-export");
+  if (btnE) btnE.addEventListener("click", exportNotes);
+  armConfirm(document.getElementById("btn-clear-progress"), clearProgress);
+  armConfirm(document.getElementById("btn-clear-all"), clearAll);
+
+  /* ============ KV cache 计算器 ============ */
+  (function () {
+    var preset = document.getElementById("kv-preset");
+    if (!preset) return;
+    var L = document.getElementById("kv-layers"), H = document.getElementById("kv-heads"),
+        D = document.getElementById("kv-dim"), T = document.getElementById("kv-dtype"),
+        C = document.getElementById("kv-ctx"), B = document.getElementById("kv-batch");
+    function fmt(bytes) {
+      if (bytes >= 1 << 30) return (bytes / (1 << 30)).toFixed(1) + " GB";
+      if (bytes >= 1 << 20) return (bytes / (1 << 20)).toFixed(1) + " MB";
+      return (bytes / 1024).toFixed(0) + " KB";
+    }
+    function calc() {
+      var perTok = 2 * (+L.value) * (+H.value) * (+D.value) * (+T.value);
+      var perSeq = perTok * (+C.value);
+      var totalB = perSeq * (+B.value);
+      document.getElementById("kv-out-token").textContent = fmt(perTok);
+      document.getElementById("kv-out-seq").textContent = fmt(perSeq);
+      document.getElementById("kv-out-total").textContent = fmt(totalB);
+      document.getElementById("kv-out-pct").textContent = Math.round(totalB / (80 * (1 << 30)) * 100) + "%";
+    }
+    preset.addEventListener("change", function () {
+      if (preset.value !== "custom") {
+        var p = preset.value.split(",");
+        L.value = p[0]; H.value = p[1]; D.value = p[2];
+      }
+      calc();
+    });
+    [L, H, D, T, C, B].forEach(function (el) { el.addEventListener("input", calc); });
+    calc();
+  })();
+
+  /* ============ 动画框架 ============ */
+  var animRegistry = {};
+  function makeStepper(name, opts) {
+    var i = 0, timer = null, btn = document.querySelector('[data-anim="' + name + '"]');
+    function stop() { if (timer) { clearInterval(timer); timer = null; } }
+    function finish() { stop(); i = 0; if (btn) btn.textContent = "重播"; }
+    function tick() {
+      if (i >= opts.steps.length) { finish(); return; }
+      opts.steps[i++]();
+      if (i >= opts.steps.length) finish();
+    }
+    function start() {
+      if (i === 0 && opts.reset) opts.reset();
+      if (REDUCED) { while (i < opts.steps.length) opts.steps[i++](); finish(); return; }
+      if (btn) btn.textContent = "暂停";
+      timer = setInterval(tick, opts.interval);
+      tick();
+    }
+    var ctl = {
+      toggle: function () { if (timer) { stop(); if (btn) btn.textContent = "继续"; } else { start(); } },
+      halt: function () { stop(); if (btn && i > 0 && i < opts.steps.length) btn.textContent = "继续"; }
+    };
+    animRegistry[name] = ctl;
+    return ctl;
+  }
+  function stopAllAnims() {
+    Object.keys(animRegistry).forEach(function (k) { animRegistry[k].halt(); });
+  }
+  document.addEventListener("click", function (ev) {
+    var b = ev.target.closest("[data-anim]");
+    if (!b) return;
+    var name = b.getAttribute("data-anim");
+    if (builders[name]) { builders[name](); delete builders[name]; }
+    if (animRegistry[name]) animRegistry[name].toggle();
+  });
+  var builders = {};
+
+  /* ============ 动画 · 块量化打包 ============ */
+  builders.qpack = function () {
+    var root = document.getElementById("anim-qpack");
+    var W = [0.82, -0.44, 1.20, 0.05, -0.97, 0.61, -0.13, 0.30];
+    var CODES = [5, -3, 7, 0, -6, 4, -1, 2];
+    var h = '<div class="qp-row"><span class="qp-lab">FP16 权重 · 16 B</span>';
+    W.forEach(function (w, i) { h += '<span class="qp-c" id="qpw-' + i + '">' + w.toFixed(2) + '</span>'; });
+    h += '</div><div class="qp-row"><span class="qp-lab"></span><span class="qp-scale" id="qp-scale">scale = 1.20 ÷ 7 ≈ 0.171</span></div>';
+    h += '<div class="qp-row"><span class="qp-lab">4-bit 码字</span>';
+    CODES.forEach(function (c, i) { h += '<span class="qp-c" id="qpc-' + i + '"></span>'; });
+    h += '</div><div class="qp-row"><span class="qp-lab">打包结果 · 6 B</span><span class="qp-pack" id="qp-pack"><span class="ps">scale 2B</span><span class="pc">8 × 4bit = 4B</span></span></div>';
+    h += '<div class="stat-row"><span class="stat">压缩比<b id="qp-ratio">—</b></span></div>';
+    h += '<div class="demo-narr" id="qp-narr">点击「播放」开始</div>';
+    root.innerHTML = h;
+    var narr = document.getElementById("qp-narr");
+    function el(id) { return document.getElementById(id); }
+    function reset() {
+      W.forEach(function (_, i) { el("qpw-" + i).className = "qp-c"; el("qpc-" + i).className = "qp-c"; el("qpc-" + i).textContent = ""; });
+      el("qp-scale").style.opacity = "0";
+      el("qp-pack").style.opacity = "0";
+      el("qp-ratio").textContent = "—";
+      narr.textContent = "…";
+    }
+    var steps = [
+      function () { narr.textContent = "一块 8 个 FP16 权重，共 16 字节（真实 Q4_0 为 32 个/块）"; },
+      function () {
+        el("qpw-2").classList.add("mx");
+        narr.textContent = "第一步 · 找块内最大绝对值：|1.20| —— 它将决定整块的缩放";
+      },
+      function () {
+        el("qp-scale").style.opacity = "1";
+        narr.textContent = "第二步 · scale = 最大值 ÷ 7（4-bit 有符号整数的范围是 -8~7）";
+      },
+      function () {
+        CODES.forEach(function (c, i) {
+          el("qpc-" + i).classList.add("code");
+          el("qpc-" + i).textContent = c;
+        });
+        narr.textContent = "第三步 · 每个权重 ÷ scale 后四舍五入：0.82÷0.171≈5，-0.44÷0.171≈-3 ……";
+      },
+      function () {
+        el("qp-pack").style.opacity = "1";
+        el("qp-ratio").textContent = "16B → 6B ≈ 2.7×";
+        narr.textContent = "第四步 · 打包：1 个 FP16 scale + 8 个 4-bit 码 = 6 字节 —— 解码时 w ≈ code × scale，一次乘法";
+      },
+      function () {
+        narr.textContent = "弱点 · 若块里混进一个 outlier，scale 被撑大、其余权重精度全毁 —— K-quant 的超块（scale 再量化）与 imatrix（保护重要权重）都是对这个弱点的修补";
+      },
+      function () {
+        narr.textContent = "结局 · 无校准、即到即量、SIMD 一条指令解一串 —— 这就是 GGUF 动物园全部成员的共同地基";
+      }
+    ];
+    makeStepper("qpack", { steps: steps, interval: 2100, reset: reset });
+  };
+
+  /* ============ 动画 · -ngl 层级 offload ============ */
+  builders.offload = function () {
+    var root = document.getElementById("anim-offload");
+    var NL = 12;
+    var h = '<div class="ol-zone" id="ol-gpu"><span class="z-lab">GPU</span></div>';
+    h += '<div class="ol-zone" id="ol-cpu"><span class="z-lab">CPU</span></div>';
+    h += '<div class="stat-row"><span class="stat">显存占用<b><span class="ol-vram"><i id="ol-vbar"></i></span></b></span>';
+    h += '<span class="stat">生成速度<b id="ol-tps">—</b></span></div>';
+    h += '<div class="demo-narr" id="ol-narr">点击「播放」开始</div>';
+    root.innerHTML = h;
+    var cpu = document.getElementById("ol-cpu"), gpu = document.getElementById("ol-gpu");
+    var chips = [];
+    for (var i = 0; i < NL; i++) {
+      var c = document.createElement("span");
+      c.className = "ol-chip"; c.textContent = "L" + (i + 1); c.id = "olc-" + i;
+      cpu.appendChild(c); chips.push(c);
+    }
+    var kv = document.createElement("span");
+    kv.className = "ol-chip kv"; kv.textContent = "KV cache"; kv.id = "olc-kv";
+    cpu.appendChild(kv);
+    var narr = document.getElementById("ol-narr");
+    function stats(vramGB, tps) {
+      document.getElementById("ol-vbar").style.width = (vramGB / 6 * 100) + "%";
+      document.getElementById("ol-tps").textContent = tps + " tok/s";
+    }
+    function toGPU(n) {
+      for (var i = 0; i < n; i++) {
+        chips[i].classList.add("gpu");
+        gpu.appendChild(chips[i]);
+      }
+    }
+    function reset() {
+      chips.forEach(function (c) { c.classList.remove("gpu"); cpu.appendChild(c); });
+      kv.classList.remove("gpu");
+      cpu.appendChild(kv);
+      stats(0, "—");
+      narr.textContent = "…";
+    }
+    var steps = [
+      function () {
+        stats(0, "4.2");
+        narr.textContent = "-ngl 0 · 全部在 CPU 内存：SIMD 拼尽全力也只有内存带宽的速度";
+      },
+      function () {
+        toGPU(4); stats(1.4, "6.8");
+        narr.textContent = "-ngl 4 · 前 4 层搬进显存：这 4 层的权重访存改走 GPU 带宽，立刻见效";
+      },
+      function () {
+        toGPU(8); stats(2.8, "12.5");
+        narr.textContent = "-ngl 8 · 层越多越快 —— 每一层 offload 都是纯赚";
+      },
+      function () {
+        toGPU(12); stats(4.2, "21");
+        narr.textContent = "-ngl 12 · 层全部上卡，但 KV cache 还在 CPU：每个 token 仍要跨边界搬运激活与 KV";
+      },
+      function () {
+        kv.classList.add("gpu"); gpu.appendChild(kv);
+        stats(4.8, "38");
+        narr.textContent = "KV cache 也上卡 · 边界搬运消失，速度跳变最大 —— 这就是「装得下就全放」的原因";
+      },
+      function () {
+        narr.textContent = "结局 · -ngl 是端侧第一旋钮：4.2 → 38 tok/s（9×）。Mac 统一内存天然无此边界 —— Metal 后端默认全量";
+      }
+    ];
+    makeStepper("offload", { steps: steps, interval: 2300, reset: reset });
+  };
+
+  /* ============ 跨指南导航 ============ */
+  var SELF_GUIDE = "llamacpp", SELF_LANG = "zh";
+  var GUIDE_URLS = {
+    hub:      { zh: "index.html",    en: "en.html",          zhU: "https://claude.ai/code/artifact/f081081a-cb40-46cc-baee-140bf35bb78c", enU: "https://claude.ai/code/artifact/5e8b9d32-3364-4abb-bbbf-0fca6da9fd59" },
+    vllm:     { zh: "vllm.html",     en: "vllm-en.html",     zhU: "https://claude.ai/code/artifact/a84a1ae4-54f1-43ac-a00a-d0c4840fdb0f", enU: "https://claude.ai/code/artifact/594701e4-8728-4cea-a30a-edf9e34a97d5" },
+    sglang:   { zh: "sglang.html",   en: "sglang-en.html",   zhU: "https://claude.ai/code/artifact/b84a300e-38eb-4694-9354-b0edfba4d406", enU: "https://claude.ai/code/artifact/7603a152-73e9-482e-b006-5ccc158df49e" },
+    trtllm:   { zh: "trtllm.html",   en: "trtllm-en.html",   zhU: "https://claude.ai/code/artifact/f02ef9ea-0051-423c-8238-b18cc9e888b1", enU: "https://claude.ai/code/artifact/98381b07-955d-4253-8b75-c81bbe943e7e" },
+    llamacpp: { zh: "llamacpp.html", en: "llamacpp-en.html", zhU: "https://claude.ai/code/artifact/64ca9c12-1fcb-490b-9656-25816c7627fb", enU: "https://claude.ai/code/artifact/023c97e7-c6b2-4484-b970-10455e741184" }
+  };
+  function guideHref(guide, lang) {
+    var g = GUIDE_URLS[guide];
+    if (!g) return null;
+    var onClaude = /claude\.(ai|com)$/.test(location.hostname);
+    var t = onClaude ? (lang === "en" ? g.enU : g.zhU) : (lang === "en" ? g.en : g.zh);
+    return t || null;
+  }
+  (function () {
+    var seg = document.getElementById("lang-seg");
+    if (seg) seg.addEventListener("click", function (ev) {
+      var b = ev.target.closest("[data-lang]");
+      if (!b || b.classList.contains("on")) return;
+      var t = guideHref(SELF_GUIDE, b.getAttribute("data-lang"));
+      if (t) location.href = t + location.hash;
+    });
+    var hubTarget = guideHref("hub", SELF_LANG);
+    ["nav-hub", "hub-fab"].forEach(function (hid) {
+      var hEl = document.getElementById(hid);
+      if (hEl && hubTarget) hEl.setAttribute("href", hubTarget);
+    });
+    document.querySelectorAll("a.xguide").forEach(function (a) {
+      var t = guideHref(a.getAttribute("data-guide"), SELF_LANG);
+      if (t) a.setAttribute("href", t + (a.getAttribute("data-hash") || ""));
+    });
+  })();
+
+  /* ============ 侧边栏收起 ============ */
+  (function () {
+    var KEY = "llmstudy-rail";
+    var shell = document.querySelector(".shell");
+    var openBtn = document.getElementById("rail-open");
+    var toggle = document.getElementById("rail-toggle");
+    if (!shell || !openBtn || !toggle) return;
+    function apply(hidden) {
+      shell.classList.toggle("rail-hidden", hidden);
+      openBtn.style.display = hidden ? "grid" : "none";
+      try { localStorage.setItem(KEY, hidden ? "1" : "0"); } catch (e) {}
+    }
+    var saved = "0";
+    try { saved = localStorage.getItem(KEY) || "0"; } catch (e) {}
+    apply(saved === "1");
+    toggle.addEventListener("click", function () { apply(true); });
+    openBtn.addEventListener("click", function () { apply(false); });
+  })();
+
+  /* ============ 导览页氛围动画 ============ */
+  (function () {
+    var grid = document.getElementById("hero-grid");
+    if (!grid) return;
+    var N = 72, cells = [];
+    for (var j = 0; j < N; j++) {
+      var d = document.createElement("i"); grid.appendChild(d); cells.push(d);
+    }
+    var seed = 42;
+    function rnd() { seed = (seed * 1664525 + 1013904223) >>> 0; return seed / 4294967296; }
+    var colors = ["gold", "teal", "purple"];
+    for (var t0 = 0; t0 < 26; t0++) cells[Math.floor(rnd() * N)].className = colors[Math.floor(rnd() * 3)];
+    if (REDUCED) return;
+    setInterval(function () {
+      if (document.hidden) return;
+      for (var k = 0; k < 3; k++) {
+        var i = Math.floor(rnd() * N);
+        cells[i].className = rnd() < 0.42 ? "" : colors[Math.floor(rnd() * 3)];
+      }
+    }, 700);
+  })();
+})();
+</script>

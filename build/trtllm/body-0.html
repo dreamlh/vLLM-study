@@ -1,0 +1,132 @@
+<div class="shell">
+<nav class="rail" id="rail">
+  <div class="rail-logo"><b>TRT-LLM</b><span class="dot">·</span>study <span style="opacity:.6">/ 学习指南</span></div>
+  <a class="nav-item" id="nav-hub" href="index.html" style="text-decoration:none">
+    <span class="nav-addr">⌂</span>
+    <span><span class="nav-label">学习中心 · 全部指南</span></span>
+  </a>
+  <button class="nav-item active" data-goto="s-home">
+    <span class="nav-addr">0x00</span>
+    <span><span class="nav-label">导览 · 全书地图</span></span>
+  </button>
+  <button class="nav-item" data-goto="c1">
+    <span class="nav-addr">0x01</span>
+    <span><span class="nav-label">第 1 章 · 编译哲学与生态</span><span class="nav-blocks" data-blocks="c1"></span></span>
+  </button>
+  <button class="nav-item" data-goto="c2">
+    <span class="nav-addr">0x02</span>
+    <span><span class="nav-label">第 2 章 · 上手与两条流程</span><span class="nav-blocks" data-blocks="c2"></span></span>
+  </button>
+  <button class="nav-item" data-goto="c3">
+    <span class="nav-addr">0x03</span>
+    <span><span class="nav-label">第 3 章 · 编译与运行时</span><span class="nav-blocks" data-blocks="c3"></span></span>
+  </button>
+  <button class="nav-item" data-goto="c4">
+    <span class="nav-addr">0x04</span>
+    <span><span class="nav-label">第 4 章 · 极限量化与加速</span><span class="nav-blocks" data-blocks="c4"></span></span>
+  </button>
+  <button class="nav-item" data-goto="c5">
+    <span class="nav-addr">0x05</span>
+    <span><span class="nav-label">第 5 章 · 部署与源码地图</span><span class="nav-blocks" data-blocks="c5"></span></span>
+  </button>
+  <button class="nav-item" data-goto="s-refs">
+    <span class="nav-addr">0x06</span>
+    <span><span class="nav-label">附录 · 资料清单</span></span>
+  </button>
+  <div class="theme-seg" id="lang-seg" role="group" aria-label="语言">
+    <button data-lang="zh" class="on">中文</button>
+    <button data-lang="en">EN</button>
+  </div>
+  <div class="theme-seg" id="theme-seg" role="group" aria-label="主题切换">
+    <button data-theme-set="auto">自动</button>
+    <button data-theme-set="light">浅色</button>
+    <button data-theme-set="dark">深色</button>
+  </div>
+  <div class="rail-foot">
+    学习进度 <span class="total" id="progress-total">0 / 25</span><br>
+    清单勾选与章末笔记均保存在本机浏览器。
+    <div class="rail-tools">
+      <button id="btn-export">导出笔记 ↓</button>
+      <button id="btn-clear-progress">清除进度</button>
+      <button id="btn-clear-all">清除全部</button>
+    </div>
+  </div>
+</nav>
+
+<main>
+
+<!-- ================================================================
+     0x00 导览
+================================================================ -->
+<section class="stage active" id="s-home">
+  <div class="wide hero">
+    <div class="hero-grid-wrap">
+      <div>
+        <p class="eyebrow">TensorRT-LLM Study · 五章学习指南</p>
+        <h1>TensorRT-LLM：<br><span class="gold">编译出来的极限性能</span></h1>
+        <p class="lead">vLLM 与 SGLang 靠运行时调度赢天下，NVIDIA 的 TensorRT-LLM 走另一条路：<strong>把优化做在编译期</strong>——kernel 逐形状实测选优、图级融合、为一块具体的 GPU 生成专属执行计划。它是 N 卡性能天花板的参照系，也是 FP8/FP4 等新硬件特性的首发地。2025 年它经历了一场重要转身：<strong>PyTorch 后端成为默认</strong>，向灵活性靠拢的同时保留编译期的 kernel 优势。本指南默认你已读过 vLLM 指南，聚焦 TRT-LLM 的独有设计。</p>
+        <div class="chips">
+          <span class="chip">内容基准 <b>TensorRT-LLM 1.x</b></span>
+          <span class="chip"><b>PyTorch 后端</b>默认时代</span>
+          <span class="chip">更新于 <b>2026-07</b></span>
+        </div>
+      </div>
+      <div>
+        <div class="hero-grid" id="hero-grid" aria-hidden="true"></div>
+        <div class="hero-cap">kernel tactic 选优 · 环境氛围动画</div>
+      </div>
+    </div>
+  </div>
+
+  <div class="wide">
+    <h2 style="margin-top:36px; border-top:none; padding-top:0">全书地图</h2>
+    <p style="max-width:48rem">五章按「哲学 → 上手 → 编译机制 → 量化 → 部署」推进。与 vLLM/SGLang 重合的运行时机制（分页 KV、continuous batching、投机解码原理）只简述并跨指南引用；火力集中在<strong>编译栈与硬件量化</strong>——这是别家学不来的部分。</p>
+    <div class="map-cards">
+      <button class="map-card" data-goto="c1">
+        <span class="mc-addr">0x01 · CH.1</span>
+        <span class="mc-title">编译哲学与生态</span>
+        <span class="mc-desc">解释执行 vs 编译优化的光谱、TensorRT 血统与生态栈全图、2025 年 PyTorch 化转身的来龙去脉、何时选它。</span>
+        <span class="mc-time">3 小节 · 建议 2~3 天</span>
+      </button>
+      <button class="map-card" data-goto="c2">
+        <span class="mc-addr">0x02 · CH.2</span>
+        <span class="mc-title">上手与两条流程</span>
+        <span class="mc-desc">LLM API 与 trtllm-serve；PyTorch 后端流程 vs 传统 engine 构建流程；关键参数表与 trtllm-bench 压测。</span>
+        <span class="mc-time">3 小节 · 建议 3~5 天</span>
+      </button>
+      <button class="map-card" data-goto="c3">
+        <span class="mc-addr">0x03 · CH.3</span>
+        <span class="mc-title">编译与运行时</span>
+        <span class="mc-desc">构建管线四步、tactic 调优「赛马」动画、plugin 机制、in-flight batching 与分页 KV 的 TRT 版本、CUDA Graph。</span>
+        <span class="mc-time">4 小节 · 建议 1 周</span>
+      </button>
+      <button class="map-card" data-goto="c4">
+        <span class="mc-addr">0x04 · CH.4</span>
+        <span class="mc-title">极限量化与加速</span>
+        <span class="mc-desc">ModelOpt 工具链、FP8 → NVFP4 的硬件量化阶梯、W4A8 组合拳、投机解码选项（含 ReDrafter）、压测方法。</span>
+        <span class="mc-time">3 小节 · 建议 1 周</span>
+      </button>
+      <button class="map-card" data-goto="c5">
+        <span class="mc-addr">0x05 · CH.5</span>
+        <span class="mc-title">部署与源码地图</span>
+        <span class="mc-desc">trtllm-serve / Triton Server / Dynamo 三种形态、多机多卡、C++ 与 Python 混合源码的阅读策略、许可与社区。</span>
+        <span class="mc-time">3 小节 · 长期</span>
+      </button>
+      <button class="map-card" data-goto="s-refs">
+        <span class="mc-addr">0x06 · REFS</span>
+        <span class="mc-title">附录 · 资料清单</span>
+        <span class="mc-desc">官方文档、博客、Dynamo/ModelOpt 生态与新增术语表。</span>
+        <span class="mc-time">随时查阅</span>
+      </button>
+    </div>
+
+    <div class="callout teal" style="max-width:48rem">
+      <p class="co-title">如何使用本页</p>
+      <ul>
+        <li>交互与其他指南一致：动画、清单、笔记、划词评论、术语悬停、导出/清除；本指南进度<strong>独立存储</strong>。</li>
+        <li>前置要求：<a class="xguide" href="vllm.html" data-guide="vllm">vLLM 指南</a>第 1~4 章（尤其 roofline、量化谱系、CUDA Graph）。</li>
+        <li>版本说明：基准 TensorRT-LLM 1.x（2026-07，PyTorch 后端默认）。该项目由 NVIDIA 主导、迭代极快，具体 API 以 <a class="ref" href="https://nvidia.github.io/TensorRT-LLM/">官方文档</a> 为准；本页聚焦的编译哲学与量化体系是长期稳定的部分。</li>
+      </ul>
+    </div>
+  </div>
+</section>

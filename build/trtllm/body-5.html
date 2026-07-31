@@ -1,0 +1,137 @@
+<!-- ================================================================
+     0x05 第 5 章 · 部署与源码地图
+================================================================ -->
+<section class="stage" id="c5">
+  <header class="stage-head">
+    <div class="wrap">
+      <p class="eyebrow">Chapter 5 · 0x05 · Deploy &amp; Source</p>
+      <h1>部署与源码地图：三种形态与一半 C++</h1>
+      <div class="stage-meta">
+        <span>建议时长 <b>长期</b></span>
+        <span>产出 <b>能为规模选部署形态，并制定合理的读码策略</b></span>
+      </div>
+    </div>
+  </header>
+
+  <div class="wrap">
+    <div class="toc">
+      <p class="toc-title">本章内容</p>
+      <ol>
+        <li><a href="#c5-1"><span class="tno">5.1</span>三种部署形态与多机多卡</a></li>
+        <li><a href="#c5-2"><span class="tno">5.2</span>源码地图与读码策略</a></li>
+        <li><a href="#c5-3"><span class="tno">5.3</span>许可、社区与如何跟进</a></li>
+      </ol>
+    </div>
+
+    <p class="lead">TRT-LLM 的部署故事围绕规模展开：单机用 trtllm-serve，企业多模型用 Triton Server，数据中心级 PD 分离交给 Dynamo。源码则是 Python/C++ 混合体——读码策略必须先想清楚「读到哪层为止」。</p>
+
+    <h2 id="c5-1"><span class="hnum">5.1</span>三种部署形态与多机多卡</h2>
+    <div class="table-scroll">
+      <table>
+        <thead><tr><th>形态</th><th>定位</th><th>选择时机</th></tr></thead>
+        <tbody>
+          <tr><td><code>trtllm-serve</code></td><td>OpenAI 兼容 server，与 vLLM serve 同位</td><td>单实例 / 中小规模，学习与验证首选</td></tr>
+          <tr><td>Triton Inference Server<br>（tensorrtllm_backend）</td><td>多框架模型服务网关：LLM 与视觉/推荐等模型统一托管、动态批处理、模型编排</td><td>企业里已有 Triton 体系、或 LLM 只是众多模型之一</td></tr>
+          <tr><td><a class="ref" href="https://github.com/ai-dynamo/dynamo">NVIDIA Dynamo</a></td><td>数据中心级分布式推理框架（Rust/Python）：PD 分离、KV 感知路由、跨节点编排——NVIDIA 版的 llm-d</td><td>大规模多节点、PD 分离需求；引擎可插拔（也能跑 vLLM/SGLang！）</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p><strong>多机多卡（MGMN）</strong>：TP/PP/EP 概念与通信账同 <a class="xguide" href="vllm.html" data-guide="vllm" data-hash="#c6-2">vLLM §6.2</a>；TRT-LLM 用 MPI（<code>mpirun/srun</code>）拉起多进程，GB200 NVL72 这类 72 卡 NVLink 域上的 wide-EP 部署是它的主场——NVIDIA 自家硬件的参考实现总是最先出现在这里。PD 分离由 Dynamo 编排（KV 传输走 NIXL，与 vLLM/SGLang 同一套底层库——<a class="xguide" href="vllm.html" data-guide="vllm" data-hash="#c6-3">§6.3</a> 的知识全部复用）。</p>
+    <details class="deep">
+      <summary>深入：Dynamo 值得单独说两句</summary>
+      <div class="deep-body">
+        <p>2025 年发布的 Dynamo 是 NVIDIA 对「编排层」的回答：Rust 写的数据面（低开销路由、KV 感知调度）+ Python 写的控制面，内置 PD 分离、KV cache 卸载管理（NIXL/对象存储分层）、按 SLO 的动态 P:D 配比。两个关键定位：① <strong>引擎无关</strong>——后端可以是 TRT-LLM，也可以是 vLLM 或 SGLang（NVIDIA 想赢的是编排层与硬件，不押注单一引擎）；② 与 llm-d（K8s 原生、vLLM 社区主导）构成编排层的两强竞争。学习价值：读它的架构文档，能看到「集群级 KV 管理」这个新战场的完整问题清单——单机引擎的下一层楼。</p>
+      </div>
+    </details>
+
+    <h2 id="c5-2"><span class="hnum">5.2</span>源码地图与读码策略</h2>
+    <div class="table-scroll">
+      <table>
+        <thead><tr><th>路径</th><th>内容</th><th>语言</th><th>建议</th></tr></thead>
+        <tbody>
+          <tr><td><code>tensorrt_llm/llmapi/</code></td><td>LLM API 高层入口</td><td>Python</td><td>★★★ 从这里进</td></tr>
+          <tr><td><code>tensorrt_llm/_torch/</code></td><td>PyTorch 后端：模型定义、执行器、attention 接入</td><td>Python</td><td>★★★ 当代主线</td></tr>
+          <tr><td><code>tensorrt_llm/builder.py</code> 等</td><td>传统流程的图定义与构建</td><td>Python</td><td>★☆☆ 理解概念即可</td></tr>
+          <tr><td><code>cpp/tensorrt_llm/batch_manager/</code></td><td>in-flight batching、capacity 调度、KV 管理</td><td>C++</td><td>★★☆ 调度内核所在</td></tr>
+          <tr><td><code>cpp/tensorrt_llm/kernels/</code></td><td>手写 kernel 全家桶（attention/GEMM/量化/通信）</td><td>CUDA</td><td>选读 · kernel 方向才碰</td></tr>
+          <tr><td><code>examples/</code></td><td>各模型的构建/运行示例</td><td>Python</td><td>★★☆ 动手时查</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p><strong>读码策略（与 vLLM/SGLang 不同之处）</strong>：这是个 Python 壳 + C++ 核的项目，「跟一条请求走到底」会在 Python/C++ 边界折返跑。务实的分层法：① 把 <strong>Python 层读通</strong>（llmapi → _torch 执行器）——足以理解架构与做应用层贡献；② C++ 的 batch_manager 用「带着 vLLM 调度器的心智模型对照读」——概念一一对应（<a class="xguide" href="vllm.html" data-guide="vllm" data-hash="#c5-4">vLLM §5.4</a> 的伪代码在这里依然是地图）；③ kernels 目录仅在做性能工作时深入。指望像读 SGLang 那样两周通读全库是不现实的，<strong>设定读到哪层为止，是读这个库的第一决策</strong>。</p>
+
+    <h2 id="c5-3"><span class="hnum">5.3</span>许可、社区与如何跟进</h2>
+    <ul>
+      <li><strong>许可结构</strong>：TRT-LLM 本体 Apache 2.0，但依赖<strong>闭源的 TensorRT 二进制</strong>，部分 kernel 以预编译 cubin 分发——「开源但不完全开放」，商业使用无碍，深度定制受限于闭源边界。</li>
+      <li><strong>社区形态</strong>：NVIDIA 主导开发，路线图不像 vLLM/SGLang 那样公开共治；issue 响应质量高但合入外部大改动的门槛也高。把它当「可读源码的商业产品」预期最准。</li>
+      <li><strong>跟进节奏</strong>：<a class="ref" href="https://nvidia.github.io/TensorRT-LLM/">官方文档</a> + <a class="ref" href="https://github.com/NVIDIA/TensorRT-LLM/releases">release notes</a> + NVIDIA 技术博客（新硬件的性能白皮书都先发那里）；版本已进入 1.x，NGC 容器按月滚动。</li>
+    </ul>
+
+    <div class="notes" data-notes="c5">
+      <p class="cl-title">第 5 章 · 我的笔记</p>
+      <textarea placeholder="记下你的理解、疑问、实验数据……内容自动保存在本机浏览器，可在左侧「导出笔记」一键导出为 Markdown。"></textarea>
+    </div>
+
+    <div class="checklist" data-stage="c5">
+      <p class="cl-title">第 5 章 · 完成清单</p>
+      <label class="check-item"><input type="checkbox"><span>能为三种规模场景各指定部署形态并说明理由</span></label>
+      <label class="check-item"><input type="checkbox"><span>能说出 Dynamo 的定位及其与 llm-d 的竞争关系</span></label>
+      <label class="check-item"><input type="checkbox"><span>读通 llmapi → _torch 的 Python 主线</span></label>
+      <label class="check-item"><input type="checkbox"><span>对照 vLLM 调度器心智模型读过 batch_manager 的核心循环</span></label>
+      <label class="check-item"><input type="checkbox"><span>能向他人解释许可结构与社区形态的实际含义</span></label>
+    </div>
+
+    <div class="pager">
+      <button data-goto="c4"><small>← 0x04</small>第 4 章 · 极限量化与加速</button>
+      <button class="next" data-goto="s-refs"><small>0x06 →</small>附录 · 资料清单</button>
+    </div>
+  </div>
+</section>
+
+<!-- ================================================================
+     0x06 附录 · 资料清单
+================================================================ -->
+<section class="stage" id="s-refs">
+  <header class="stage-head">
+    <div class="wrap">
+      <p class="eyebrow">Appendix · 0x06 · References</p>
+      <h1>资料清单</h1>
+      <div class="stage-meta"><span>★ 数量代表优先级 · 按章节排序</span></div>
+    </div>
+  </header>
+
+  <div class="wrap">
+    <h2 style="border-top:none; padding-top:0">官方文档与代码</h2>
+    <div class="table-scroll">
+      <table>
+        <thead><tr><th>资料</th><th>主题</th><th>章节</th><th>优先级</th></tr></thead>
+        <tbody>
+          <tr><td><a class="ref" href="https://nvidia.github.io/TensorRT-LLM/">TensorRT-LLM 官方文档</a></td><td>总入口：LLM API、PyTorch 后端、部署各专页</td><td>全书</td><td>★★★</td></tr>
+          <tr><td><a class="ref" href="https://github.com/NVIDIA/TensorRT-LLM">github.com/NVIDIA/TensorRT-LLM</a></td><td>源码与 release notes</td><td>5</td><td>★★★</td></tr>
+          <tr><td><a class="ref" href="https://docs.nvidia.com/deeplearning/tensorrt/">TensorRT 文档</a></td><td>底层编译器：tactic、profile、plugin 概念的原始出处</td><td>3</td><td>★★☆</td></tr>
+          <tr><td><a class="ref" href="https://github.com/NVIDIA/TensorRT-Model-Optimizer">Model Optimizer</a></td><td>量化/蒸馏/剪枝官方工具链</td><td>4</td><td>★★☆</td></tr>
+          <tr><td><a class="ref" href="https://github.com/ai-dynamo/dynamo">NVIDIA Dynamo</a></td><td>数据中心级编排：PD 分离与 KV 感知路由</td><td>5</td><td>★★☆</td></tr>
+          <tr><td><a class="ref" href="https://github.com/triton-inference-server/tensorrtllm_backend">tensorrtllm_backend</a></td><td>Triton Server 集成</td><td>5</td><td>★☆☆</td></tr>
+          <tr><td>NVIDIA 技术博客</td><td>新硬件性能白皮书与最佳实践（搜 "TensorRT-LLM"）</td><td>1/4</td><td>★★☆</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h2>与其他指南共用的基础</h2>
+    <p>推理物理、分页 KV、continuous batching、量化算法、投机原理、并行通信账——见 <a class="xguide" href="vllm.html" data-guide="vllm">vLLM 指南</a>；运行时调度的另一种做法见 <a class="xguide" href="sglang.html" data-guide="sglang">SGLang 指南</a>。建议闭环：学完本指南后重读 vLLM §4.4（CUDA Graph 与编译），你会对「运行时派向编译派借了什么」有全新体感。</p>
+
+    <h2>术语表</h2>
+    <p>正文里带<span class="term" data-tip="就像这样——鼠标悬停（或点击）即可看到解释。">虚线下划线</span>的词可悬停查看解释；此处为本指南新增术语（与其他指南共用的术语见各自附录）。</p>
+    <div id="glossary"></div>
+
+    <div class="callout">
+      <p class="co-title">保持更新的姿势</p>
+      <p>TRT-LLM 已进入 1.x 时代、按月发版。盯三处：release notes 的 breaking changes、NVIDIA 技术博客的新硬件白皮书、Dynamo 的路线图。本指南聚焦的编译哲学、tactic 体系与量化阶梯是最稳定的部分；具体 API 名以当版本文档为准。</p>
+    </div>
+
+    <div class="pager">
+      <button data-goto="c5"><small>← 0x05</small>第 5 章 · 部署与源码地图</button>
+      <button class="next" data-goto="s-home"><small>0x00 →</small>回到导览</button>
+    </div>
+  </div>
+</section>

@@ -1,0 +1,92 @@
+<!-- ================================================================
+     0x02 Chapter 2 · Hands-on & Building
+================================================================ -->
+<section class="stage" id="c2">
+  <header class="stage-head">
+    <div class="wrap">
+      <p class="eyebrow">Chapter 2 · 0x02 · Hands On</p>
+      <h1>Hands-on: five minutes to running, on this very Mac</h1>
+      <div class="stage-meta">
+        <span>Suggested time <b>2~3 days</b></span>
+        <span>Outcome <b>run cli and server locally; know the key flags</b></span>
+      </div>
+    </div>
+  </header>
+
+  <div class="wrap">
+    <div class="toc">
+      <p class="toc-title">In this chapter</p>
+      <ol>
+        <li><a href="#c2-1"><span class="tno">2.1</span>Getting it: three routes</a></li>
+        <li><a href="#c2-2"><span class="tno">2.2</span>llama-cli and llama-server</a></li>
+        <li><a href="#c2-3"><span class="tno">2.3</span>Key flags and the Ollama shortcut</a></li>
+      </ol>
+    </div>
+
+    <p class="lead">This chapter runs entirely on your Mac — Apple Silicon's unified memory plus the Metal backend is llama.cpp home turf. Goals: run both entry points, download a GGUF, learn to read the load log.</p>
+
+    <h2 id="c2-1"><span class="hnum">2.1</span>Getting it: three routes</h2>
+    <pre class="code"><code><span class="cm"># route A: package manager (fastest)</span>
+brew install llama.cpp
+
+<span class="cm"># route B: build from source (recommended — meet the build matrix); Metal is on by default on Mac</span>
+git clone https://github.com/ggml-org/llama.cpp &amp;&amp; cd llama.cpp
+cmake -B build &amp;&amp; cmake --build build --config Release -j
+
+<span class="cm"># backend switches elsewhere: -DGGML_CUDA=ON (NVIDIA) / -DGGML_VULKAN=ON (generic GPU)</span>
+<span class="cm"># nothing enabled = pure CPU (SIMD auto-detected: AVX/NEON)</span></code></pre>
+    <p>The build matrix is Chapter 4's backend matrix: <strong>Metal</strong> (Apple), <strong>CUDA</strong> (NVIDIA), <strong>Vulkan</strong> (cross-vendor GPU), <strong>CPU</strong> (the ever-present fallback). One codebase, one GGUF, four backends chosen at build — the engineering shape of the "any machine" promise.</p>
+
+    <h2 id="c2-2"><span class="hnum">2.2</span>llama-cli and llama-server</h2>
+    <pre class="code"><code><span class="cm"># pull a GGUF straight from HuggingFace and chat interactively (-hf auto-downloads and caches)</span>
+llama-cli -hf ggml-org/Qwen2.5-7B-Instruct-Q4_K_M-GGUF
+
+<span class="cm"># OpenAI-compatible server + built-in WebUI (open http://localhost:8080)</span>
+llama-server -hf ggml-org/Qwen2.5-7B-Instruct-Q4_K_M-GGUF \
+  -c <span class="st">8192</span> -ngl <span class="st">99</span> --port <span class="st">8080</span></code></pre>
+    <p>The load log is your first lesson — line by line you'll see: GGUF metadata (architecture/vocab/per-layer quant types), the mmap load, per-backend memory allocation, KV cache sizing. Read it against vLLM's startup log (<a class="xguide" href="vllm-en.html" data-guide="vllm" data-hash="#c2-2">§2.2</a>) and you'll find <strong>the same arithmetic, a different sense of scale</strong>: here it's "does this fit in a few GB", there it's "how many tens of thousands of KV tokens". The llama-server WebUI has grown into a real product (multi-session, multimodal, even MCP tool calling) — use it as your lab bench.</p>
+
+    <h2 id="c2-3"><span class="hnum">2.3</span>Key flags and the Ollama shortcut</h2>
+    <div class="table-scroll">
+      <table>
+        <thead><tr><th>Flag</th><th>What it does</th><th>Notes</th></tr></thead>
+        <tbody>
+          <tr><td><code>-ngl N</code></td><td>offload the first N layers to GPU</td><td><strong>the #1 edge tuning dial</strong> (Chapter 4's animation); 99 = as many as fit</td></tr>
+          <tr><td><code>-c N</code></td><td>context length (KV cache scales with it)</td><td>≈ vLLM's max-model-len; lower it first when memory is tight</td></tr>
+          <tr><td><code>-t N</code></td><td>CPU threads</td><td>physical cores is the sweet spot; hyperthreads often hurt</td></tr>
+          <tr><td><code>-fa</code></td><td>enable the FlashAttention implementation</td><td>clear gains at long context</td></tr>
+          <tr><td><code>-np N</code></td><td>server concurrency slots</td><td>the edge "max-num-seqs" (§4.4)</td></tr>
+          <tr><td><code>--temp / --top-p …</code></td><td>sampling params</td><td>semantics as in <a class="xguide" href="vllm-en.html" data-guide="vllm" data-hash="#c2-2">vLLM §2.2.1</a></td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p><strong>The Ollama shortcut</strong>: <code>ollama run qwen2.5:7b</code> handles download and serving in one line — inside it's llama.cpp + a model registry + process management (opened up in §5.3). Study advice: <strong>Ollama for convenience, llama.cpp for mechanism</strong> — the former wraps the latter, and the knowledge transfers completely.</p>
+    <div class="callout teal">
+      <p class="co-title">Hands-on experiments (this machine suffices)</p>
+      <ul>
+        <li>Run the same model with <code>-ngl 0</code> vs <code>-ngl 99</code>, record tok/s — building intuition for Chapter 4's offload animation;</li>
+        <li>Use <code>llama-bench</code> to sweep <code>-t 4/8/12</code> and find this machine's thread sweet spot;</li>
+        <li>Do the arithmetic against the load log: model file size ≈ weight memory (mmap's doing), KV cache grows linearly with -c.</li>
+      </ul>
+    </div>
+
+    <div class="notes" data-notes="c2">
+      <p class="cl-title">Chapter 2 · My notes</p>
+      <textarea placeholder="Your takeaways, questions, experiment data… auto-saved in this browser; export everything as Markdown from the sidebar."></textarea>
+    </div>
+
+    <div class="checklist" data-stage="c2">
+      <p class="cl-title">Chapter 2 · Checklist</p>
+      <label class="check-item"><input type="checkbox"><span>Built from source; can map the four backends to their build switches</span></label>
+      <label class="check-item"><input type="checkbox"><span>Ran llama-cli and llama-server (incl. WebUI) once each</span></label>
+      <label class="check-item"><input type="checkbox"><span>Can explain every section of the load log</span></label>
+      <label class="check-item"><input type="checkbox"><span>Completed the -ngl and thread-count experiments with recorded data</span></label>
+      <label class="check-item"><input type="checkbox"><span>Can articulate the Ollama ↔ llama.cpp relationship</span></label>
+    </div>
+
+    <div class="pager">
+      <button data-goto="c1"><small>← 0x01</small>Ch. 1 · The Edge Philosophy</button>
+      <button class="next" data-goto="c3"><small>0x03 →</small>Ch. 3 · GGUF &amp; the Quant Zoo</button>
+    </div>
+  </div>
+</section>

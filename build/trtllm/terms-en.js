@@ -1,0 +1,23 @@
+var TERMS = [
+    { g: "trt", t: "TensorRT", d: "NVIDIA's general deep-learning inference compiler — graph optimization plus measured tactic selection; the foundation under TensorRT-LLM." },
+    { g: "trt", t: "engine", d: "TensorRT's build artifact — a serialized execution plan (kernel picks, launch params, memory layout, weights), bound to a GPU model and build config; not portable." },
+    { g: "trt", t: "tactic", d: "One concrete kernel-implementation candidate for an op — timed on the target GPU at build; the champion goes into the engine." },
+    { g: "trt", t: "plugin", d: "The mechanism for inserting hand-written CUDA kernels as black-box ops in a TensorRT graph — how attention and MoE routing get in." },
+    { g: "trt", t: "timing cache", d: "A cache of build-time tactic measurements — same shapes reuse timings; rebuilds get much faster." },
+    { g: "trt", t: "in-flight batching", d: "TRT-LLM's name for continuous batching (from the FasterTransformer lineage) — requests enter and leave the batch per step." },
+    { g: "trt", t: "FasterTransformer", d: "NVIDIA's hand-written Transformer kernel library (2019~), TRT-LLM's predecessor; the pre-allocation baseline the vLLM paper trounced." },
+    { g: "q", t: "NVFP4", d: "Blackwell's native 4-bit floating-point microscaling format — one FP8 scale shared per 16 values; hardware delivers 4× compute and 1/4 memory." },
+    { g: "q", t: "microscaling", d: "Small blocks (16/32 values) sharing a scale factor — the MX-format family's (NVFP4/MXFP4) core mechanism; absorbs outliers far better than per-tensor scaling." },
+    { g: "q", t: "W4A8", d: "INT4 weights + FP8 activations — the Hopper-era combo capturing both memory savings and FP8 compute." },
+    { g: "q", t: "ModelOpt", d: "TensorRT Model Optimizer — NVIDIA's unified quant/distill/prune toolchain; its checkpoints load in TRT-LLM, vLLM, and SGLang alike." },
+    { g: "q", t: "ReDrafter", d: "Apple's RNN draft-head speculative-decoding scheme (recurrent drafting with beam fusion); TRT-LLM is its main production home." },
+    { g: "q", t: "lookahead", d: "Draft-model-free parallel decoding — a Jacobi-style n-gram pool guesses continuations in parallel; hits are collected." },
+    { g: "sys", t: "cuBLAS", d: "NVIDIA's official BLAS library — the baseline GEMM implementation and a perennial contestant in tactic races." },
+    { g: "sys", t: "CUTLASS", d: "NVIDIA's open CUDA GEMM template library — the source of tile/stage-config kernel candidates." },
+    { g: "sys", t: "MGMN", d: "Multi-GPU Multi-Node — TRT-LLM docs' umbrella term for multi-node deployment, launched via MPI." },
+    { g: "sys", t: "MPI", d: "Message Passing Interface — HPC's standard for multi-process launch and communication (mpirun/srun); how TRT-LLM orchestrates multi-node." },
+    { g: "eco", t: "Triton Server", d: "Triton Inference Server — NVIDIA's multi-framework model-serving gateway; shares a name with OpenAI's Triton kernel language, nothing else." },
+    { g: "eco", t: "NIM", d: "NVIDIA Inference Microservices — the commercial product line packaging the TRT-LLM stack as ready-to-run containers." },
+    { g: "eco", t: "Dynamo", d: "NVIDIA's 2025 datacenter-scale distributed inference framework (Rust data plane + Python control plane) — PD disaggregation, KV-aware routing, engine-pluggable (incl. vLLM/SGLang)." },
+    { g: "eco", t: "NGC", d: "NVIDIA GPU Cloud — the official container and model registry, TRT-LLM's recommended install source." }
+  ];

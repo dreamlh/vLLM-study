@@ -1,0 +1,177 @@
+<!-- ================================================================
+     0x05 Chapter 5 · Source Structure
+================================================================ -->
+<section class="stage" id="c5">
+  <header class="stage-head">
+    <div class="wrap">
+      <p class="eyebrow">Chapter 5 · 0x05 · Source Dive</p>
+      <h1>Source structure: four processes and one tree</h1>
+      <div class="stage-meta">
+        <span>Suggested time <b>2~3 weeks</b></span>
+        <span>Outcome <b>read radix_cache.py; draw the request lifecycle</b></span>
+      </div>
+    </div>
+  </header>
+
+  <div class="wrap">
+    <div class="toc">
+      <p class="toc-title">In this chapter</p>
+      <ol>
+        <li><a href="#c5-1"><span class="tno">5.1</span>The skeleton: four processes and ZMQ pipes</a></li>
+        <li><a href="#c5-2"><span class="tno">5.2</span>The main quest: a request's life in seven stations</a></li>
+        <li><a href="#c5-3"><span class="tno">5.3</span>Close-reading anchors: one tree, two pools</a></li>
+        <li><a href="#c5-4"><span class="tno">5.4</span>Directory map and reading method</a></li>
+      </ol>
+    </div>
+
+    <p class="lead">Having read vLLM's source, SGLang will feel familiar: the same "CPU-heavy work isolated from the GPU busy loop", the same top-down reading strategy. The differences concentrate in two places — <strong>scheduler processes are per TP rank</strong> (not one EngineCore), and memory bookkeeping swaps the page table for <strong>a tree plus two pool tables</strong>.</p>
+
+    <h2 id="c5-1"><span class="hnum">5.1</span>The skeleton: four processes and ZMQ pipes</h2>
+    <div class="fig">
+      <svg viewBox="0 0 680 290" role="img" aria-label="SGLang's four-process architecture">
+        <rect x="8" y="34" width="200" height="110" rx="12" fill="none" stroke="var(--teal)" stroke-dasharray="5 4" opacity=".7"/>
+        <text x="20" y="24" class="svg-small" fill="var(--teal-ink)">PROCESS · TOKENIZER MANAGER</text>
+        <rect x="24" y="50" width="168" height="38" rx="8" class="svg-box"/>
+        <text x="36" y="74" class="svg-label" font-size="12.5">HTTP entry + tokenize</text>
+        <rect x="24" y="96" width="168" height="38" rx="8" class="svg-box"/>
+        <text x="36" y="112" class="svg-label" font-size="12.5">multimodal prep</text>
+        <text x="36" y="127" class="svg-small">tokenizer_manager.py</text>
+
+        <rect x="248" y="34" width="240" height="216" rx="12" fill="none" stroke="var(--gold)" stroke-dasharray="5 4" opacity=".8"/>
+        <text x="260" y="24" class="svg-small" fill="var(--gold-ink)">PROCESS · SCHEDULER (one per TP rank)</text>
+        <rect x="264" y="50" width="208" height="44" rx="8" class="svg-box"/>
+        <text x="276" y="70" class="svg-label" font-size="12.5">event loop + overlap scheduling</text>
+        <text x="276" y="86" class="svg-small">scheduler.py · schedule_policy.py</text>
+        <rect x="264" y="102" width="208" height="44" rx="8" class="svg-box"/>
+        <text x="276" y="122" class="svg-label" font-size="12.5">RadixCache + two pools</text>
+        <text x="276" y="138" class="svg-small">mem_cache/radix_cache.py</text>
+        <rect x="264" y="154" width="208" height="44" rx="8" class="svg-box"/>
+        <text x="276" y="174" class="svg-label" font-size="12.5">TpModelWorker → ModelRunner</text>
+        <text x="276" y="190" class="svg-small">model_executor/model_runner.py</text>
+        <rect x="264" y="206" width="208" height="34" rx="8" class="svg-box"/>
+        <text x="276" y="228" class="svg-label" font-size="12.5">forward → sampler → token ids</text>
+
+        <rect x="528" y="34" width="144" height="110" rx="12" fill="none" stroke="var(--teal)" stroke-dasharray="5 4" opacity=".7"/>
+        <text x="540" y="24" class="svg-small" fill="var(--teal-ink)">PROCESS · DETOKENIZER</text>
+        <rect x="542" y="50" width="116" height="38" rx="8" class="svg-box"/>
+        <text x="554" y="74" class="svg-label" font-size="12.5">incremental detok</text>
+        <rect x="542" y="96" width="116" height="38" rx="8" class="svg-box"/>
+        <text x="554" y="120" class="svg-label" font-size="12.5">streaming out</text>
+
+        <path class="svg-arrow" d="M210 90 L 244 90"/>
+        <polygon points="244,86 252,90 244,94" fill="var(--muted)"/>
+        <path class="svg-arrow" d="M490 90 L 524 90"/>
+        <polygon points="524,86 532,90 524,94" fill="var(--muted)"/>
+        <path class="svg-arrow" d="M540 130 C 400 190, 260 240, 130 150"/>
+        <text x="216" y="80" class="svg-small">ZMQ</text>
+        <text x="500" y="80" class="svg-small">ZMQ</text>
+        <text x="10" y="268" class="svg-small">· Results loop back via TokenizerManager · DP adds the Rust Router up front (cache-aware)</text>
+      </svg>
+      <p class="fig-cap"><b>Mapping to vLLM's two processes:</b> TokenizerManager ≈ the front half of the API process, Detokenizer ≈ the back half (SGLang splits finer); the Scheduler process ≈ EngineCore — except it exists <strong>once per TP rank</strong> (scheduling logic replicated in lockstep), where vLLM has one EngineCore commanding N workers. Pipes are ZMQ in both. Companion read: <a class="xguide" href="vllm-en.html" data-guide="vllm" data-hash="#c5-2">vLLM guide §5.2</a>.</p>
+    </div>
+
+    <h2 id="c5-2"><span class="hnum">5.2</span>The main quest: a request's life in seven stations</h2>
+    <div class="lifecycle">
+      <div class="lc-step teal">
+        <div class="lc-rail"><span class="lc-dot">1</span><span class="lc-line"></span></div>
+        <div class="lc-body">
+          <div class="lc-title">HTTP entry <code>entrypoints/http_server.py</code><span class="lc-proc">Tokenizer proc</span></div>
+          <div class="lc-desc">FastAPI routes (OpenAI-compatible + native /generate); chat template applied.</div>
+        </div>
+      </div>
+      <div class="lc-step teal">
+        <div class="lc-rail"><span class="lc-dot">2</span><span class="lc-line"></span></div>
+        <div class="lc-body">
+          <div class="lc-title">Tokenize &amp; pack <code>managers/tokenizer_manager.py</code><span class="lc-proc">Tokenizer proc</span></div>
+          <div class="lc-desc">Tokenize, build <code>TokenizedGenerateReqInput</code>, send over ZMQ to the Scheduler.</div>
+        </div>
+      </div>
+      <div class="lc-step">
+        <div class="lc-rail"><span class="lc-dot">3</span><span class="lc-line"></span></div>
+        <div class="lc-body">
+          <div class="lc-title">Admission match <code>managers/scheduler.py</code> + <code>radix_cache.match_prefix</code><span class="lc-proc">Scheduler proc</span></div>
+          <div class="lc-desc">The new request walks the tree immediately: hit path gets <code>ref+1</code> (pinned), KV positions splice into <code>req_to_token_pool</code>; the remainder sets its prefill workload and LPM rank.</div>
+        </div>
+      </div>
+      <div class="lc-step">
+        <div class="lc-rail"><span class="lc-dot">4</span><span class="lc-line"></span></div>
+        <div class="lc-body">
+          <div class="lc-title">Batch assembly <code>managers/schedule_batch.py</code> + <code>schedule_policy.py</code><span class="lc-proc">Scheduler proc</span></div>
+          <div class="lc-desc">Requests taken in LPM order into a <code>ScheduleBatch</code> (prefill / decode); memory estimated per the conservativeness dial; short → evict ref=0 leaves, still short → preempt. <strong>Under overlap, all of this happens while the GPU runs the previous batch.</strong></div>
+        </div>
+      </div>
+      <div class="lc-step">
+        <div class="lc-rail"><span class="lc-dot">5</span><span class="lc-line"></span></div>
+        <div class="lc-body">
+          <div class="lc-title">Execute <code>model_executor/model_runner.py</code><span class="lc-proc">GPU</span></div>
+          <div class="lc-desc">ScheduleBatch → ForwardBatch (flattened tensors + attention metadata); FlashInfer/CUDA Graph execution; sampling (constrained-decoding FSM advances here too).</div>
+        </div>
+      </div>
+      <div class="lc-step">
+        <div class="lc-rail"><span class="lc-dot">6</span><span class="lc-line"></span></div>
+        <div class="lc-body">
+          <div class="lc-title">Backfill &amp; finish <code>scheduler.py: process_batch_result</code><span class="lc-proc">Scheduler proc</span></div>
+          <div class="lc-desc">Async backfill of sampled results, completion checks; finished requests <code>insert</code> their full sequence into the radix tree (for future reuse) and <code>ref-1</code> their paths.</div>
+        </div>
+      </div>
+      <div class="lc-step teal">
+        <div class="lc-rail"><span class="lc-dot">7</span></div>
+        <div class="lc-body">
+          <div class="lc-title">Stream back <code>managers/detokenizer_manager.py</code><span class="lc-proc">Detokenizer proc</span></div>
+          <div class="lc-desc">Incremental detokenization; SSE to the client via TokenizerManager.</div>
+        </div>
+      </div>
+    </div>
+
+    <h2 id="c5-3"><span class="hnum">5.3</span>Close-reading anchors: one tree, two pools</h2>
+    <p>The two most rewarding close reads (the counterpart of vLLM's Scheduler + KVCacheManager double feature):</p>
+    <ul>
+      <li><strong><code>mem_cache/radix_cache.py</code></strong> (Chapter 2 incarnate): <code>TreeNode</code>'s fields (children keyed by first token, parent, key/value ranges, lock_ref, last_access_time); <code>match_prefix</code>'s edge walk and <strong>mid-edge split</strong> (<code>_split_node</code>); <code>evict</code>'s min-heap over access times of ref=0 leaves. Self-test after: hand-draw "ABCD in tree, insert ABX" before and after.</li>
+      <li><strong><code>managers/schedule_batch.py</code> + <code>schedule_policy.py</code></strong>: the state fields of <code>Req</code> and <code>ScheduleBatch</code>; LPM's implementation (sort by <code>prefix_len</code> descending); how memory estimation counts <strong>evictable cache</strong> as available headroom — where the conservativeness dial lands.</li>
+      <li><strong>The two pools</strong> (<code>mem_cache/memory_pool.py</code>): <code>req_to_token_pool</code> (request → row of token positions) and <code>token_to_kv_pool</code> (token position → per-layer KV). Quiz against vLLM: which plays the block table, which the physical pool? (Answer: the former ≈ a page table unrolled per token; the latter ≈ the block pool addressed per token.)</li>
+    </ul>
+    <details class="deep">
+      <summary>Deep dive: how to read the overlap event loop</summary>
+      <div class="deep-body">
+        <p><code>scheduler.py</code>'s main loop has a plain path and an overlap path. The overlap version's crux is a <strong>relay between two in-flight batches</strong>: each iteration, the CPU first runs <code>process_batch_result(previous batch)</code> (async-collect its sampled results, backfill, check completion), then <code>get_next_batch_to_run()</code> (assemble the next), then hands the next batch to the GPU — CPU and GPU each hold one batch, neither waiting. Read with three questions: ① when do the previous batch's results actually land? ② why must "finished" be decided one beat late? ③ on which beat does the radix insert happen? Mark those three moments onto §3.1's timeline figure and overlap is truly yours.</p>
+      </div>
+    </details>
+
+    <h2 id="c5-4"><span class="hnum">5.4</span>Directory map and reading method</h2>
+    <div class="table-scroll">
+      <table>
+        <thead><tr><th>Path (python/sglang/)</th><th>Contents</th><th>Priority</th></tr></thead>
+        <tbody>
+          <tr><td><code>srt/managers/</code></td><td>three of the four processes + batching and policy</td><td>★★★</td></tr>
+          <tr><td><code>srt/mem_cache/</code></td><td>radix_cache, the two pools, HiCache tiers</td><td>★★★</td></tr>
+          <tr><td><code>srt/model_executor/</code></td><td>ForwardBatch construction and model execution</td><td>★★☆</td></tr>
+          <tr><td><code>srt/layers/</code> · <code>srt/models/</code></td><td>parallel layers and model definitions (isomorphic to vLLM; read as in <a class="xguide" href="vllm-en.html" data-guide="vllm" data-hash="#c5-7">§5.7</a>)</td><td>★★☆</td></tr>
+          <tr><td><code>srt/constrained/</code></td><td>compressed FSM and jump-forward</td><td>★★☆</td></tr>
+          <tr><td><code>srt/disaggregation/</code> · <code>srt/distributed/</code></td><td>PD disaggregation and parallel communication</td><td>Ch. 6</td></tr>
+          <tr><td><code>lang/</code></td><td>the frontend DSL interpreter and IR</td><td>★☆☆</td></tr>
+          <tr><td><code>sgl-router/</code> (repo root)</td><td>the Rust cache-aware DP router</td><td>optional</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p>Method is identical to vLLM's: a minimal script plus a debugger through one request; the unit tests in <code>test/srt/</code> as behavioral documentation; design discussions in PRs/issues. Suggested entry order: <code>radix_cache.py</code> (under 500 lines, self-contained) → the lifecycle main quest → the overlap loop. Paths reflect v0.5; <code>git grep</code> class names when they drift.</p>
+
+    <div class="notes" data-notes="c5">
+      <p class="cl-title">Chapter 5 · My notes</p>
+      <textarea placeholder="Your takeaways, questions, experiment data… auto-saved in this browser; export everything as Markdown from the sidebar."></textarea>
+    </div>
+
+    <div class="checklist" data-stage="c5">
+      <p class="cl-title">Chapter 5 · Checklist</p>
+      <label class="check-item"><input type="checkbox"><span>Can draw the four-process architecture and map it onto vLLM's two</span></label>
+      <label class="check-item"><input type="checkbox"><span>Read radix_cache.py; hand-drew an edge split before/after</span></label>
+      <label class="check-item"><input type="checkbox"><span>Can explain the two pools' roles and their vLLM counterparts</span></label>
+      <label class="check-item"><input type="checkbox"><span>Marked backfill / finish / insert onto the overlap timeline</span></label>
+      <label class="check-item"><input type="checkbox"><span>Drew the seven-station lifecycle from memory</span></label>
+    </div>
+
+    <div class="pager">
+      <button data-goto="c4"><small>← 0x04</small>Ch. 4 · The Frontend DSL</button>
+      <button class="next" data-goto="c6"><small>0x06 →</small>Ch. 6 · Scale &amp; Ecosystem</button>
+    </div>
+  </div>
+</section>

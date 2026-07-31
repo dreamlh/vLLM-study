@@ -1,0 +1,142 @@
+<div class="shell">
+<nav class="rail" id="rail">
+  <div class="rail-logo"><b>SGLang</b><span class="dot">·</span>study <span style="opacity:.6">/ 学习指南</span></div>
+  <a class="nav-item" id="nav-hub" href="index.html" style="text-decoration:none">
+    <span class="nav-addr">⌂</span>
+    <span><span class="nav-label">学习中心 · 全部指南</span></span>
+  </a>
+  <button class="nav-item active" data-goto="s-home">
+    <span class="nav-addr">0x00</span>
+    <span><span class="nav-label">导览 · 全书地图</span></span>
+  </button>
+  <button class="nav-item" data-goto="c1">
+    <span class="nav-addr">0x01</span>
+    <span><span class="nav-label">第 1 章 · 定位与上手</span><span class="nav-blocks" data-blocks="c1"></span></span>
+  </button>
+  <button class="nav-item" data-goto="c2">
+    <span class="nav-addr">0x02</span>
+    <span><span class="nav-label">第 2 章 · RadixAttention</span><span class="nav-blocks" data-blocks="c2"></span></span>
+  </button>
+  <button class="nav-item" data-goto="c3">
+    <span class="nav-addr">0x03</span>
+    <span><span class="nav-label">第 3 章 · 调度与执行</span><span class="nav-blocks" data-blocks="c3"></span></span>
+  </button>
+  <button class="nav-item" data-goto="c4">
+    <span class="nav-addr">0x04</span>
+    <span><span class="nav-label">第 4 章 · 前端 DSL</span><span class="nav-blocks" data-blocks="c4"></span></span>
+  </button>
+  <button class="nav-item" data-goto="c5">
+    <span class="nav-addr">0x05</span>
+    <span><span class="nav-label">第 5 章 · 源码结构</span><span class="nav-blocks" data-blocks="c5"></span></span>
+  </button>
+  <button class="nav-item" data-goto="c6">
+    <span class="nav-addr">0x06</span>
+    <span><span class="nav-label">第 6 章 · 大规模与生态</span><span class="nav-blocks" data-blocks="c6"></span></span>
+  </button>
+  <button class="nav-item" data-goto="s-refs">
+    <span class="nav-addr">0x07</span>
+    <span><span class="nav-label">附录 · 资料清单</span></span>
+  </button>
+  <div class="theme-seg" id="lang-seg" role="group" aria-label="语言">
+    <button data-lang="zh" class="on">中文</button>
+    <button data-lang="en">EN</button>
+  </div>
+  <div class="theme-seg" id="theme-seg" role="group" aria-label="主题切换">
+    <button data-theme-set="auto">自动</button>
+    <button data-theme-set="light">浅色</button>
+    <button data-theme-set="dark">深色</button>
+  </div>
+  <div class="rail-foot">
+    学习进度 <span class="total" id="progress-total">0 / 30</span><br>
+    清单勾选与章末笔记均保存在本机浏览器。
+    <div class="rail-tools">
+      <button id="btn-export">导出笔记 ↓</button>
+      <button id="btn-clear-progress">清除进度</button>
+      <button id="btn-clear-all">清除全部</button>
+    </div>
+  </div>
+</nav>
+
+<main>
+
+<!-- ================================================================
+     0x00 导览
+================================================================ -->
+<section class="stage active" id="s-home">
+  <div class="wide hero">
+    <div class="hero-grid-wrap">
+      <div>
+        <p class="eyebrow">SGLang Study · 六章学习指南</p>
+        <h1>SGLang：同一场比赛的<br><span class="gold">另一种打法</span></h1>
+        <p class="lead">SGLang 出自 LMSYS（Chatbot Arena 与 Vicuna 的团队），与 vLLM 在服务端吞吐上常年互有胜负，如今驱动着全球 40 万+ GPU 的生产推理（xAI、NVIDIA、各大云都在用）。它的招牌是三件事：把前缀缓存长成一棵<strong>基数树</strong>（RadixAttention）、让调度器<strong>看着缓存排队</strong>、用压缩 FSM 在结构化输出里<strong>跳步生成</strong>。本指南默认你已读过 vLLM 指南——重合的基础只简述并跨指南引用，火力集中在 SGLang 的独门设计上。</p>
+        <div class="chips">
+          <span class="chip">内容基准 <b>SGLang v0.5</b></span>
+          <span class="chip">生产规模 <b>40 万+ GPU</b></span>
+          <span class="chip">更新于 <b>2026-07</b></span>
+        </div>
+      </div>
+      <div>
+        <div class="hero-grid" id="hero-grid" aria-hidden="true"></div>
+        <div class="hero-cap">radix tree 前缀共享 · 环境氛围动画</div>
+      </div>
+    </div>
+  </div>
+
+  <div class="wide">
+    <h2 style="margin-top:36px; border-top:none; padding-top:0">全书地图</h2>
+    <p style="max-width:48rem">六章按「上手 → 核心机制 → 独有特性 → 源码 → 规模化」推进。第 2 章的 RadixAttention 是全书重心——它与 <a class="xguide" href="vllm.html" data-guide="vllm" data-hash="#c3-6">vLLM 的哈希链</a>是同一个问题的两种数据结构，对照着读收获最大。</p>
+    <div class="map-cards">
+      <button class="map-card" data-goto="c1">
+        <span class="mc-addr">0x01 · CH.1</span>
+        <span class="mc-title">定位与上手</span>
+        <span class="mc-desc">LMSYS 出身、与 vLLM 的押注差异、何时选它；安装、launch_server、压测与关键参数表。</span>
+        <span class="mc-time">4 小节 · 建议 3~5 天</span>
+      </button>
+      <button class="map-card" data-goto="c2">
+        <span class="mc-addr">0x02 · CH.2</span>
+        <span class="mc-title">RadixAttention</span>
+        <span class="mc-desc">基数树的插入/匹配/分裂/逐出、token 级共享粒度、cache-aware 调度、与 vLLM 哈希链的全面对照。两个新动画。</span>
+        <span class="mc-time">5 小节 · 建议 1 周</span>
+      </button>
+      <button class="map-card" data-goto="c3">
+        <span class="mc-addr">0x03 · CH.3</span>
+        <span class="mc-title">调度与执行</span>
+        <span class="mc-desc">overlap 调度器（zero-overhead）、continuous batching 与分块 prefill 的 SGLang 版本、jump-forward 结构化解码动画。</span>
+        <span class="mc-time">4 小节 · 建议 1 周</span>
+      </button>
+      <button class="map-card" data-goto="c4">
+        <span class="mc-addr">0x04 · CH.4</span>
+        <span class="mc-title">前端 DSL</span>
+        <span class="mc-desc">sgl.function / gen / select / fork-join：把多步生成写成程序，让运行时优化整棵调用树——SGLang 名字的由来。</span>
+        <span class="mc-time">3 小节 · 建议 3 天</span>
+      </button>
+      <button class="map-card" data-goto="c5">
+        <span class="mc-addr">0x05 · CH.5</span>
+        <span class="mc-title">源码结构</span>
+        <span class="mc-desc">四进程架构、请求生命周期七站、radix_cache.py 与 schedule_batch.py 精读锚点、两套内存池的记账。</span>
+        <span class="mc-time">4 小节 · 建议 2~3 周</span>
+      </button>
+      <button class="map-card" data-goto="c6">
+        <span class="mc-addr">0x06 · CH.6</span>
+        <span class="mc-title">大规模与生态</span>
+        <span class="mc-desc">复刻 DeepSeek 推理系统：DP attention + 大规模 EP、PD 分离、HiCache 分层缓存；与 vLLM 的特性对照与选型结论。</span>
+        <span class="mc-time">4 小节 · 长期</span>
+      </button>
+      <button class="map-card" data-goto="s-refs">
+        <span class="mc-addr">0x07 · REFS</span>
+        <span class="mc-title">附录 · 资料清单</span>
+        <span class="mc-desc">论文、官方博客（大规模 EP 复刻、overlap 调度）、源码入口与新增术语表。</span>
+        <span class="mc-time">随时查阅</span>
+      </button>
+    </div>
+
+    <div class="callout teal" style="max-width:48rem">
+      <p class="co-title">如何使用本页</p>
+      <ul>
+        <li>交互方式与 vLLM 指南完全一致：章节导航、动画播放、清单勾选、章末笔记、<strong>划词评论</strong>（选中文字即可标注）、术语悬停解释、左下角导出/清除。本指南的进度与笔记<strong>独立存储</strong>，不与其他指南混淆。</li>
+        <li>前置要求：读过 <a class="xguide" href="vllm.html" data-guide="vllm">vLLM 指南</a>第 1~3 章（推理物理直觉、分页 KV、continuous batching）。正文遇到这些概念时只给一句话回顾 + 跨指南链接。</li>
+        <li>版本说明：内容基准 SGLang v0.5（2026-07）。SGLang 迭代节奏与 vLLM 相当，具体参数以 <a class="ref" href="https://docs.sglang.ai">官方文档</a> 为准；核心机制（radix cache、overlap 调度、EP 体系）已稳定。</li>
+      </ul>
+    </div>
+  </div>
+</section>

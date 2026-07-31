@@ -1,0 +1,104 @@
+<!-- ================================================================
+     0x04 Chapter 4 · The Frontend DSL
+================================================================ -->
+<section class="stage" id="c4">
+  <header class="stage-head">
+    <div class="wrap">
+      <p class="eyebrow">Chapter 4 · 0x04 · Frontend DSL</p>
+      <h1>The frontend DSL: handing the engine a program</h1>
+      <div class="stage-meta">
+        <span>Suggested time <b>3 days</b></span>
+        <span>Outcome <b>write a fork/join evaluation program and observe the cache reuse</b></span>
+      </div>
+    </div>
+  </header>
+
+  <div class="wrap">
+    <div class="toc">
+      <p class="toc-title">In this chapter</p>
+      <ol>
+        <li><a href="#c4-1"><span class="tno">4.1</span>Four primitives: gen, select, fork, join</a></li>
+        <li><a href="#c4-2"><span class="tno">4.2</span>Programs as graphs: what a structure-aware runtime can do</a></li>
+        <li><a href="#c4-3"><span class="tno">4.3</span>When to use the DSL vs the OpenAI API</a></li>
+      </ol>
+    </div>
+
+    <p class="lead">The "SG" half of SGLang is often eclipsed by the throughput halo, but it's the key to the project: <strong>if callers can express multi-step generation as a program, the runtime can optimize the whole call tree</strong> — Chapter 2's tree cache and Chapter 3's jump decoding are the execution engine built for such programs.</p>
+
+    <h2 id="c4-1"><span class="hnum">4.1</span>Four primitives: gen, select, fork, join</h2>
+    <p class="code-cap">python · an evaluation program with branches</p>
+    <pre class="code"><code><span class="kw">import</span> sglang <span class="kw">as</span> sgl
+
+<span class="kw">@sgl.function</span>
+<span class="kw">def</span> essay_judge(s, essay):
+    s += sgl.system(<span class="st">"You are a strict essay judge."</span>)
+    s += sgl.user(<span class="st">"Evaluate this essay:\n"</span> + essay)
+    <span class="cm"># fork: three parallel branches from the same context — the shared prefix KV is computed once</span>
+    forks = s.fork(<span class="st">3</span>)
+    dims = [<span class="st">"thesis"</span>, <span class="st">"structure"</span>, <span class="st">"style"</span>]
+    <span class="kw">for</span> f, dim <span class="kw">in</span> zip(forks, dims):
+        f += sgl.user(<span class="st">f"Score only the {dim}, one sentence of rationale."</span>)
+        f += sgl.assistant(sgl.gen(<span class="st">"score"</span>, max_tokens=<span class="st">64</span>))
+    forks.join()                          <span class="cm"># wait for all three branches</span>
+    <span class="cm"># select: choose among fixed options by comparing logprobs — no free-form generation</span>
+    s += sgl.user(<span class="st">"Overall, give the final grade."</span>)
+    s += sgl.assistant(sgl.select(<span class="st">"grade"</span>, choices=[<span class="st">"A"</span>, <span class="st">"B"</span>, <span class="st">"C"</span>, <span class="st">"D"</span>]))
+
+state = essay_judge.run(essay=<span class="st">"…"</span>)
+print(state[<span class="st">"grade"</span>], state[<span class="st">"score"</span>])   <span class="cm"># fetch named results</span>
+<span class="cm"># batch execution: essay_judge.run_batch([{"essay": e} for e in essays])</span></code></pre>
+    <ul>
+      <li><strong><code>gen(name, ...)</code></strong>: generate at the current position, storing into a named slot; accepts <code>regex=</code> / <code>json_schema=</code> constraints (straight into Chapter 3's compressed FSM).</li>
+      <li><strong><code>select(name, choices)</code></strong>: not "generate then parse" — it scores each candidate's log-likelihood and picks the best; stable and token-cheap for classification/grading.</li>
+      <li><strong><code>fork(n)</code> / <code>join()</code></strong>: branch n ways from the current state and advance in parallel. The shared history is <strong>one parent path in the radix tree</strong> — zero-copy KV sharing, the DSL and RadixAttention conspiring.</li>
+      <li><strong><code>run_batch</code></strong>: run one program over a batch of inputs; with LPM scheduling, same-template requests cluster into cache hits by themselves.</li>
+    </ul>
+
+    <h2 id="c4-2"><span class="hnum">4.2</span>Programs as graphs: what a structure-aware runtime can do</h2>
+    <p>Draw the program above and you get a tree: system+essay as the trunk, three scoring branches, the final grade rejoining the trunk. Compare "hand-writing four separate OpenAI API calls" — semantically identical, but the runtime <strong>can't see</strong> the relationships, and each call prefills the full prefix. With the structure explicit, the runtime does at least three things:</p>
+    <ul>
+      <li><strong>Zero prefix recomputation</strong>: forked branches hang under the parent path (Chapter 2); the trunk's KV serves all three. Few-shot + multi-branch workloads routinely save 50%+ of prefill compute.</li>
+      <li><strong>Branch-parallel batching</strong>: the three branches decode in the same continuous batch rather than three sequential rounds.</li>
+      <li><strong>Constraint push-down</strong>: <code>select</code>/<code>regex</code> run inside the engine as logprob comparison and FSM execution — no application-level "generate → parse → retry" loop.</li>
+    </ul>
+    <details class="deep">
+      <summary>Deep dive: the paper's "LLM programs" lens and the interpreter</summary>
+      <div class="deep-body">
+        <p>The <a class="ref" href="https://arxiv.org/abs/2312.07104">SGLang paper</a> formalizes this as "structured language model programs": the frontend interprets a Python function into a primitive stream (<code>python/sglang/lang/</code> — interpreter and IR), and the backend runtime schedules it. The paper's three optimizations — RadixAttention, compressed FSMs, and <strong>API speculative execution</strong> (prefetching multi-step generations against closed API backends) — map to Chapters 2, 3, and a lesser-known third trick. Frontend and backend decouple: the same program runs against a local SGLang runtime or an OpenAI backend (tree-cache optimizations vanish there; the programming model remains). Most people today use SGLang as a pure server via the OpenAI surface, with the DSL alive mainly in eval pipelines and agent research — but understanding it is understanding why this engine grew the shape it did.</p>
+      </div>
+    </details>
+
+    <h2 id="c4-3"><span class="hnum">4.3</span>When to use the DSL vs the OpenAI API</h2>
+    <div class="table-scroll">
+      <table>
+        <thead><tr><th>Scenario</th><th>Recommendation</th><th>Why</th></tr></thead>
+        <tbody>
+          <tr><td>Existing integrations, single-shot completion</td><td>OpenAI API</td><td>zero adaptation cost; the radix cache still catches repeated prefixes</td></tr>
+          <tr><td>Eval pipelines (one template × thousands of samples)</td><td>DSL + run_batch</td><td>full template reuse + LPM clustering; the throughput gap is real</td></tr>
+          <tr><td>Multi-branch agents / self-consistency</td><td>DSL + fork</td><td>zero-copy branch KV sharing — inexpressible over the OpenAI API</td></tr>
+          <tr><td>Heavy JSON extraction</td><td>either + constraint params</td><td>what matters is handing the schema to the engine (compressed FSM); the entry point is secondary</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p>Practical note: even if you only ever use the OpenAI surface, <strong>enforcing the "stable template first, variables last" prompt discipline</strong> (the same rule as <a class="xguide" href="vllm-en.html" data-guide="vllm" data-hash="#c3-6">vLLM §3.6</a>) captures most of the radix cache's value — the DSL is extra expressiveness, not the only door to the gains.</p>
+
+    <div class="notes" data-notes="c4">
+      <p class="cl-title">Chapter 4 · My notes</p>
+      <textarea placeholder="Your takeaways, questions, experiment data… auto-saved in this browser; export everything as Markdown from the sidebar."></textarea>
+    </div>
+
+    <div class="checklist" data-stage="c4">
+      <p class="cl-title">Chapter 4 · Checklist</p>
+      <label class="check-item"><input type="checkbox"><span>Can explain each primitive's semantics and implementation (especially select's logprob comparison)</span></label>
+      <label class="check-item"><input type="checkbox"><span>Ran a fork/join program and verified branch sharing via /generate's cached_tokens</span></label>
+      <label class="check-item"><input type="checkbox"><span>Can draw the program-as-tree ↔ radix-tree correspondence</span></label>
+      <label class="check-item"><input type="checkbox"><span>Can advise DSL vs OpenAI API across the four scenarios</span></label>
+      <label class="check-item"><input type="checkbox"><span>Read paper §2~3; can explain what API speculative execution is</span></label>
+    </div>
+
+    <div class="pager">
+      <button data-goto="c3"><small>← 0x03</small>Ch. 3 · Scheduling &amp; Execution</button>
+      <button class="next" data-goto="c5"><small>0x05 →</small>Ch. 5 · Source Structure</button>
+    </div>
+  </div>
+</section>

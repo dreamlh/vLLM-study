@@ -1,0 +1,401 @@
+<title>LLM 推理学习中心 · vLLM / SGLang / TensorRT-LLM / llama.cpp</title>
+<style>
+  :root {
+    --paper: #F5F7FA; --card: #FFFFFF; --ink: #16283C; --muted: #5C6C7E; --line: #D9E0E8;
+    --gold: #E8A020; --gold-ink: #8A5B00; --gold-soft: #F8E8C8;
+    --teal: #2C7F9E; --teal-ink: #1E657F; --teal-soft: #D8EAF2;
+    --purple: #8E6BC0; --green: #3F9467; --red: #C25450;
+    --code-bg: #0F1B2A; --code-ink: #D5E0EC;
+    --shadow: 0 1px 2px rgba(22, 40, 60, .06), 0 8px 24px rgba(22, 40, 60, .07);
+    --font-display: "Futura", "Avenir Next", "Trebuchet MS", "PingFang SC", "Hiragino Sans GB", sans-serif;
+    --font-body: -apple-system, BlinkMacSystemFont, "Segoe UI", "Helvetica Neue", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+    --font-mono: ui-monospace, "SF Mono", "SFMono-Regular", Menlo, Consolas, "Liberation Mono", monospace;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --paper: #0B141F; --card: #12202E; --ink: #DCE6F1; --muted: #8DA0B4; --line: #24384C;
+      --gold: #F0B23C; --gold-ink: #F2C264; --gold-soft: #3A2F14;
+      --teal: #4FA8CE; --teal-ink: #7CC7E8; --teal-soft: #12303E;
+      --purple: #A98BD6; --green: #5BAE7F; --red: #D4766F;
+      --code-bg: #0D1826;
+      --shadow: 0 1px 2px rgba(0, 0, 0, .3), 0 8px 24px rgba(0, 0, 0, .35);
+    }
+  }
+  :root[data-theme="light"] {
+    --paper: #F5F7FA; --card: #FFFFFF; --ink: #16283C; --muted: #5C6C7E; --line: #D9E0E8;
+    --gold: #E8A020; --gold-ink: #8A5B00; --gold-soft: #F8E8C8;
+    --teal: #2C7F9E; --teal-ink: #1E657F; --teal-soft: #D8EAF2;
+    --purple: #8E6BC0; --green: #3F9467; --red: #C25450;
+    --code-bg: #0F1B2A;
+    --shadow: 0 1px 2px rgba(22, 40, 60, .06), 0 8px 24px rgba(22, 40, 60, .07);
+  }
+  :root[data-theme="dark"] {
+    --paper: #0B141F; --card: #12202E; --ink: #DCE6F1; --muted: #8DA0B4; --line: #24384C;
+    --gold: #F0B23C; --gold-ink: #F2C264; --gold-soft: #3A2F14;
+    --teal: #4FA8CE; --teal-ink: #7CC7E8; --teal-soft: #12303E;
+    --purple: #A98BD6; --green: #5BAE7F; --red: #D4766F;
+    --code-bg: #0D1826;
+    --shadow: 0 1px 2px rgba(0, 0, 0, .3), 0 8px 24px rgba(0, 0, 0, .35);
+  }
+
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; background: var(--paper); color: var(--ink);
+    font-family: var(--font-body); font-size: 16px; line-height: 1.85;
+    -webkit-font-smoothing: antialiased;
+  }
+  a { color: var(--teal-ink); text-decoration: none; }
+  a:hover { text-decoration: underline; }
+  a:focus-visible, button:focus-visible { outline: 2px solid var(--gold); outline-offset: 2px; border-radius: 2px; }
+  ::selection { background: var(--gold-soft); }
+
+  .wrap { max-width: 66rem; margin-inline: auto; padding-inline: 28px; }
+
+  /* 顶栏 */
+  .topbar {
+    display: flex; align-items: center; gap: 14px;
+    padding: 18px 0 14px; border-bottom: 1px solid var(--line);
+  }
+  .logo { font-family: var(--font-mono); font-size: 14px; letter-spacing: .08em; color: var(--muted); }
+  .logo b { color: var(--ink); font-weight: 700; }
+  .logo .dot { color: var(--gold); }
+  .topbar .spacer { flex: 1; }
+  .theme-seg { display: flex; border: 1px solid var(--line); border-radius: 8px; overflow: hidden; }
+  .theme-seg button {
+    font: inherit; font-size: 12px; padding: 5px 12px;
+    background: none; border: none; color: var(--muted); cursor: pointer;
+  }
+  .theme-seg button + button { border-left: 1px solid var(--line); }
+  .theme-seg button.on { background: var(--card); color: var(--ink); font-weight: 600; }
+
+  /* hero */
+  .hero { display: grid; grid-template-columns: minmax(0,1fr) 220px; gap: 44px; align-items: center; padding: 56px 0 30px; }
+  .eyebrow {
+    font-family: var(--font-mono); font-size: 12.5px; letter-spacing: .14em;
+    text-transform: uppercase; color: var(--gold-ink); margin: 0 0 10px;
+  }
+  .hero h1 {
+    font-family: var(--font-display);
+    font-size: clamp(30px, 4.6vw, 44px); font-weight: 700; line-height: 1.28;
+    margin: 0 0 16px; text-wrap: balance;
+  }
+  .hero h1 .gold { color: var(--gold-ink); }
+  .lead { font-size: 17.5px; color: var(--muted); margin: 0 0 18px; }
+  .chips { display: flex; flex-wrap: wrap; gap: 8px; }
+  .chip {
+    font-family: var(--font-mono); font-size: 12px;
+    background: var(--card); border: 1px solid var(--line); border-radius: 999px;
+    padding: 4px 13px; color: var(--muted);
+  }
+  .chip b { color: var(--gold-ink); font-weight: 600; }
+  .hero-grid { display: grid; grid-template-columns: repeat(8, 1fr); gap: 5px; aspect-ratio: 8 / 9; }
+  .hero-grid i { border-radius: 3.5px; background: var(--line); transition: background .5s ease; }
+  .hero-grid i.gold { background: var(--gold); }
+  .hero-grid i.teal { background: var(--teal); }
+  .hero-grid i.purple { background: var(--purple); }
+  .hero-cap { font-family: var(--font-mono); font-size: 11px; color: var(--muted); text-align: center; margin-top: 10px; letter-spacing: .06em; }
+
+  h2 {
+    font-family: var(--font-display); font-size: 24px; font-weight: 700;
+    margin: 52px 0 8px; line-height: 1.35;
+  }
+  .h2sub { color: var(--muted); font-size: 15px; margin: 0 0 20px; max-width: 52rem; }
+
+  /* 指南卡片 */
+  .guide-cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); gap: 16px; margin: 0 0 10px; }
+  .gcard {
+    display: flex; flex-direction: column; gap: 8px;
+    background: var(--card); border: 1px solid var(--line); border-radius: 14px;
+    padding: 22px 24px 18px; box-shadow: var(--shadow); color: var(--ink);
+    position: relative; overflow: hidden;
+  }
+  .gcard:hover { border-color: var(--gold); text-decoration: none; }
+  .gcard::before {
+    content: ""; position: absolute; top: 0; left: 0; right: 0; height: 3px;
+    background: var(--accent, var(--gold));
+  }
+  .gcard .g-eyebrow { font-family: var(--font-mono); font-size: 11px; letter-spacing: .1em; text-transform: uppercase; color: var(--muted); }
+  .gcard .g-title { font-family: var(--font-display); font-size: 22px; font-weight: 700; }
+  .gcard .g-tag { font-size: 14px; color: var(--muted); line-height: 1.65; min-height: 3.2em; }
+  .gcard .g-meta { font-family: var(--font-mono); font-size: 11.5px; color: var(--muted); }
+  .g-progress { margin-top: 8px; }
+  .g-bar { height: 7px; border-radius: 4px; background: var(--line); overflow: hidden; }
+  .g-bar i { display: block; height: 100%; width: 0; border-radius: 4px; background: var(--accent, var(--gold)); transition: width .5s ease; }
+  .g-plabel { font-family: var(--font-mono); font-size: 11px; color: var(--muted); margin-top: 5px; }
+
+  /* 图 */
+  .fig { margin: 8px 0 10px; background: var(--card); border: 1px solid var(--line); border-radius: 14px; padding: 22px; box-shadow: var(--shadow); }
+  .fig svg { width: 100%; height: auto; display: block; }
+  .fig-cap { font-size: 13px; color: var(--muted); margin-top: 10px; line-height: 1.6; }
+  .svg-small { fill: var(--muted); font-family: var(--font-mono); font-size: 10.5px; }
+  .svg-label { fill: var(--ink); font-family: var(--font-body); font-size: 13px; font-weight: 600; }
+  .svg-arrow { stroke: var(--muted); fill: none; stroke-width: 1.5; }
+
+  /* 表格 */
+  .table-scroll { overflow-x: auto; margin: 0 0 18px; border: 1px solid var(--line); border-radius: 12px; background: var(--card); box-shadow: var(--shadow); }
+  table { border-collapse: collapse; width: 100%; font-size: 14px; line-height: 1.65; min-width: 780px; }
+  th, td { text-align: left; padding: 11px 16px; border-bottom: 1px solid var(--line); vertical-align: top; }
+  th { font-family: var(--font-mono); font-size: 12px; letter-spacing: .08em; text-transform: uppercase; color: var(--muted); font-weight: 600; }
+  tr:last-child td { border-bottom: none; }
+  td:first-child { font-weight: 650; white-space: nowrap; }
+
+  /* 学习路径 */
+  .path { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 14px; margin-bottom: 8px; }
+  .pstep { background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 18px 20px; box-shadow: var(--shadow); }
+  .pstep .p-no { font-family: var(--font-mono); font-size: 12px; color: var(--gold-ink); letter-spacing: .1em; margin-bottom: 6px; }
+  .pstep b { font-size: 15.5px; }
+  .pstep p { margin: 6px 0 0; font-size: 13.5px; color: var(--muted); line-height: 1.7; }
+
+  .callout {
+    background: var(--card); border: 1px solid var(--line); border-left: 3px solid var(--teal);
+    border-radius: 10px; padding: 16px 20px; margin: 24px 0 0; box-shadow: var(--shadow);
+    font-size: 14.5px;
+  }
+  .callout p { margin: 0; }
+  footer { margin: 56px 0 40px; padding-top: 18px; border-top: 1px solid var(--line); font-size: 12.5px; color: var(--muted); font-family: var(--font-mono); }
+
+  @media (max-width: 760px) {
+    .hero { grid-template-columns: 1fr; padding-top: 36px; }
+    .hero-grid { max-width: 280px; }
+  }
+  @media (prefers-reduced-motion: reduce) { * { transition: none !important; } }
+</style>
+
+<div class="wrap">
+  <div class="topbar">
+    <span class="logo"><b>LLM</b><span class="dot">·</span>inference<span class="dot">·</span>study <span style="opacity:.6">/ 学习中心</span></span>
+    <span class="spacer"></span>
+    <div class="theme-seg" id="lang-seg" role="group" aria-label="语言">
+      <button data-lang="zh" class="on">中文</button>
+      <button data-lang="en">EN</button>
+    </div>
+    <div class="theme-seg" id="theme-seg" role="group" aria-label="主题">
+      <button data-theme-set="auto">自动</button>
+      <button data-theme-set="light">浅色</button>
+      <button data-theme-set="dark">深色</button>
+    </div>
+  </div>
+
+  <div class="hero">
+    <div>
+      <p class="eyebrow">LLM Inference Study · 四大推理引擎学习指南</p>
+      <h1>大模型推理引擎<br><span class="gold">系统学习中心</span></h1>
+      <p class="lead">四套按同一标准制作的深度学习指南：交互动画讲透机制、伪代码级源码导读、论文引用与术语解释、可勾选的学习进度。从服务端吞吐之王到端侧单文件推理，覆盖当前最值得学的四个引擎。</p>
+      <div class="chips">
+        <span class="chip">4 套指南 · <b>22 章</b></span>
+        <span class="chip"><b>11</b> 个交互动画</span>
+        <span class="chip">中英双语</span>
+        <span class="chip">更新于 <b>2026-07</b></span>
+      </div>
+    </div>
+    <div>
+      <div class="hero-grid" id="hero-grid" aria-hidden="true"></div>
+      <div class="hero-cap">KV cache 分页示意 · 环境氛围动画</div>
+    </div>
+  </div>
+
+  <h2>四套指南</h2>
+  <p class="h2sub">建议从 vLLM 开始建立完整知识体系（它覆盖了全部共通基础），其余指南聚焦各自独有的技术，重合概念会跨指南引用。每张卡片显示你的学习进度（保存在本机浏览器）。</p>
+  <div class="guide-cards">
+    <a class="gcard xguide" data-guide="vllm" href="vllm.html" style="--accent: var(--gold)">
+      <span class="g-eyebrow">UC Berkeley · 事实标准</span>
+      <span class="g-title">vLLM</span>
+      <span class="g-tag">使用最广的开源推理引擎。PagedAttention 分页显存、continuous batching、V1 统一调度——所有共通基础都在这套里讲透。</span>
+      <span class="g-meta">6 章 + 附录 · 5 动画 · 9 图 · 49 术语</span>
+      <span class="g-progress"><span class="g-bar"><i data-pbar="vllm"></i></span><span class="g-plabel" data-plabel="vllm">…</span></span>
+    </a>
+    <a class="gcard xguide" data-guide="sglang" href="sglang.html" style="--accent: var(--teal)">
+      <span class="g-eyebrow">LMSYS · 同级对手</span>
+      <span class="g-title">SGLang</span>
+      <span class="g-tag">与 vLLM 吞吐互有胜负的另一种设计：RadixAttention 基数树缓存、cache-aware 调度、jump-forward 解码、大规模 EP 的先行者。</span>
+      <span class="g-meta">6 章 + 附录 · 3 新动画 · 与 vLLM 全程对照</span>
+      <span class="g-progress"><span class="g-bar"><i data-pbar="sglang"></i></span><span class="g-plabel" data-plabel="sglang">…</span></span>
+    </a>
+    <a class="gcard xguide" data-guide="trtllm" href="trtllm.html" style="--accent: var(--green)">
+      <span class="g-eyebrow">NVIDIA · 编译哲学</span>
+      <span class="g-title">TensorRT-LLM</span>
+      <span class="g-tag">编译期极限优化的代表：kernel 调优赛马、FP8/NVFP4 硬件量化、Triton Server / Dynamo 企业生态——N 卡性能天花板在哪里。</span>
+      <span class="g-meta">5 章 + 附录 · 1 新动画 · 极限量化深讲</span>
+      <span class="g-progress"><span class="g-bar"><i data-pbar="trtllm"></i></span><span class="g-plabel" data-plabel="trtllm">…</span></span>
+    </a>
+    <a class="gcard xguide" data-guide="llamacpp" href="llamacpp.html" style="--accent: var(--purple)">
+      <span class="g-eyebrow">ggml · 端侧哲学</span>
+      <span class="g-title">llama.cpp</span>
+      <span class="g-tag">零依赖 C/C++ 的端侧标准：GGUF 格式与量化动物园、CPU/Metal/GPU 混合推理、Ollama 生态的地基——笔记本上也能跑大模型。</span>
+      <span class="g-meta">5 章 + 附录 · 2 新动画 · GGUF 量化深讲</span>
+      <span class="g-progress"><span class="g-bar"><i data-pbar="llamacpp"></i></span><span class="g-plabel" data-plabel="llamacpp">…</span></span>
+    </a>
+  </div>
+
+  <h2>它们各自站在哪里</h2>
+  <p class="h2sub">两条轴看清四个引擎的定位：部署形态（服务端集群 ↔ 端侧设备）与优化哲学（运行时灵活调度 ↔ 编译期极致优化）。</p>
+  <div class="fig">
+    <svg viewBox="0 0 680 360" role="img" aria-label="四个推理引擎的定位象限图">
+      <line x1="60" y1="180" x2="640" y2="180" class="svg-arrow"/>
+      <line x1="340" y1="30" x2="340" y2="330" class="svg-arrow"/>
+      <text x="66" y="170" class="svg-small">服务端集群 · 吞吐优先</text>
+      <text x="634" y="170" text-anchor="end" class="svg-small">端侧设备 · 便携优先</text>
+      <text x="348" y="42" class="svg-small">运行时调度 · 灵活通用</text>
+      <text x="348" y="324" class="svg-small">编译期优化 · 极致性能</text>
+
+      <circle cx="180" cy="100" r="10" fill="var(--gold)"/>
+      <text x="180" y="78" text-anchor="middle" class="svg-label">vLLM</text>
+      <text x="180" y="126" text-anchor="middle" class="svg-small">生态最广 · 事实标准</text>
+
+      <circle cx="262" cy="120" r="10" fill="var(--teal)"/>
+      <text x="262" y="147" text-anchor="middle" class="svg-small">agent/多轮场景强</text>
+      <text x="262" y="103" text-anchor="end" class="svg-label" dx="-14">SGLang</text>
+
+      <circle cx="170" cy="270" r="10" fill="var(--green)"/>
+      <text x="170" y="248" text-anchor="middle" class="svg-label">TensorRT-LLM</text>
+      <text x="170" y="296" text-anchor="middle" class="svg-small">N 卡极限性能 · 企业栈</text>
+
+      <circle cx="540" cy="210" r="10" fill="var(--purple)"/>
+      <text x="540" y="188" text-anchor="middle" class="svg-label">llama.cpp</text>
+      <text x="540" y="236" text-anchor="middle" class="svg-small">零依赖 · 万物皆可跑</text>
+    </svg>
+    <p class="fig-cap">vLLM 与 SGLang 同处「服务端 + 运行时调度」象限，是互为参照的一对；TensorRT-LLM 用编译期投入换极限性能；llama.cpp 独占端侧，与其说竞争不如说互补。</p>
+  </div>
+
+  <h2>选型速查</h2>
+  <p class="h2sub">判断一个引擎值不值得深入，问四个问题：KV cache 怎么管？batch 怎么组？kernel 从哪来？为谁而生？</p>
+  <div class="table-scroll">
+    <table>
+      <thead><tr><th></th><th>vLLM</th><th>SGLang</th><th>TensorRT-LLM</th><th>llama.cpp</th></tr></thead>
+      <tbody>
+        <tr><td>KV cache 管理</td><td>分页 + 前缀哈希链</td><td>分页 + RadixAttention 基数树</td><td>分页（编译期布局）</td><td>统一缓冲 + context shift</td></tr>
+        <tr><td>Batching</td><td>continuous + 统一 token 预算</td><td>continuous + cache-aware 重排</td><td>in-flight fused batching</td><td>server 多 slot 并发</td></tr>
+        <tr><td>Kernel 来源</td><td>FlashAttention/FlashInfer + Triton + torch.compile</td><td>FlashInfer 深度绑定 + torch.compile</td><td>手写 CUDA + 编译期 tactic 调优</td><td>手写 SIMD/Metal/CUDA（ggml）</td></tr>
+        <tr><td>结构化输出</td><td>xgrammar bitmask</td><td>压缩 FSM + jump-forward</td><td>guided decoding</td><td>GBNF 语法（鼻祖）</td></tr>
+        <tr><td>典型场景</td><td>通用服务端部署</td><td>agent 工作流 / 多轮 / 大规模 MoE</td><td>N 卡极限吞吐 / 企业支持</td><td>本机 / 边缘 / 隐私敏感</td></tr>
+        <tr><td>学习价值</td><td>推理系统全部共通基础</td><td>同一问题的另一种优雅解法</td><td>编译优化的天花板视角</td><td>量化工程 + 端侧视角</td></tr>
+      </tbody>
+    </table>
+  </div>
+
+  <h2>建议的学习路径</h2>
+  <div class="path">
+    <div class="pstep">
+      <div class="p-no">STEP 1 · 打地基</div>
+      <b>vLLM 全六章</b>
+      <p>推理性能的物理直觉、分页显存、调度、加速技术、源码方法论——这套学透，其他引擎的九成概念都能平移。</p>
+    </div>
+    <div class="pstep">
+      <div class="p-no">STEP 2 · 学对照</div>
+      <b>SGLang 精读</b>
+      <p>重点读 RadixAttention 与 cache-aware 调度：同一个 prefix 复用问题，基数树 vs 哈希链两种解法——理解设计空间的取舍。</p>
+    </div>
+    <div class="pstep">
+      <div class="p-no">STEP 3 · 按方向选</div>
+      <b>TRT-LLM 或 llama.cpp</b>
+      <p>做 N 卡极限性能与企业部署 → TensorRT-LLM；做端侧、隐私场景或想吃透量化工程 → llama.cpp。也可以都读定位章再决定。</p>
+    </div>
+  </div>
+  <div class="callout">
+    <p><strong>一个提醒</strong>：框架不必贪多。推理引擎的核心思想高度共通，「精读一个 + 对照一个 + 按需了解其余」远胜于四个都浅尝。每套指南的第一章都有「何时选它 / 何时不选它」的判断标准。</p>
+  </div>
+
+  <footer>
+    进度、笔记与评论保存在本机浏览器 · 各指南独立存储互不干扰 · 内容基准 2026-07（各框架版本见指南内说明）
+  </footer>
+</div>
+
+<script>
+(function () {
+  "use strict";
+  var REDUCED = false;
+  try { REDUCED = window.matchMedia("(prefers-reduced-motion: reduce)").matches; } catch (e) {}
+
+  /* ============ 主题 ============ */
+  var THEME_KEY = "vllm-study-theme";
+  var seg = document.getElementById("theme-seg");
+  function applyTheme(v) {
+    if (v === "light" || v === "dark") document.documentElement.setAttribute("data-theme", v);
+    else document.documentElement.removeAttribute("data-theme");
+    seg.querySelectorAll("button").forEach(function (b) {
+      b.classList.toggle("on", b.getAttribute("data-theme-set") === (v || "auto"));
+    });
+  }
+  var savedTheme = "auto";
+  try { savedTheme = localStorage.getItem(THEME_KEY) || "auto"; } catch (e) {}
+  applyTheme(savedTheme);
+  seg.addEventListener("click", function (ev) {
+    var b = ev.target.closest("[data-theme-set]");
+    if (!b) return;
+    var v = b.getAttribute("data-theme-set");
+    try { localStorage.setItem(THEME_KEY, v); } catch (e) {}
+    applyTheme(v);
+  });
+
+  /* ============ 跨指南导航 ============ */
+  var SELF_GUIDE = "hub", SELF_LANG = "zh";
+  var GUIDE_URLS = {
+    hub:      { zh: "index.html",    en: "en.html",          zhU: "https://claude.ai/code/artifact/f081081a-cb40-46cc-baee-140bf35bb78c", enU: "https://claude.ai/code/artifact/5e8b9d32-3364-4abb-bbbf-0fca6da9fd59" },
+    vllm:     { zh: "vllm.html",     en: "vllm-en.html",     zhU: "https://claude.ai/code/artifact/a84a1ae4-54f1-43ac-a00a-d0c4840fdb0f", enU: "https://claude.ai/code/artifact/594701e4-8728-4cea-a30a-edf9e34a97d5" },
+    sglang:   { zh: "sglang.html",   en: "sglang-en.html",   zhU: "https://claude.ai/code/artifact/b84a300e-38eb-4694-9354-b0edfba4d406", enU: "https://claude.ai/code/artifact/7603a152-73e9-482e-b006-5ccc158df49e" },
+    trtllm:   { zh: "trtllm.html",   en: "trtllm-en.html",   zhU: "https://claude.ai/code/artifact/f02ef9ea-0051-423c-8238-b18cc9e888b1", enU: "https://claude.ai/code/artifact/98381b07-955d-4253-8b75-c81bbe943e7e" },
+    llamacpp: { zh: "llamacpp.html", en: "llamacpp-en.html", zhU: "https://claude.ai/code/artifact/64ca9c12-1fcb-490b-9656-25816c7627fb", enU: "https://claude.ai/code/artifact/023c97e7-c6b2-4484-b970-10455e741184" }
+  };
+  function guideHref(guide, lang) {
+    var g = GUIDE_URLS[guide];
+    if (!g) return null;
+    var onClaude = /claude\.(ai|com)$/.test(location.hostname);
+    var t = onClaude ? (lang === "en" ? g.enU : g.zhU) : (lang === "en" ? g.en : g.zh);
+    return t || null;
+  }
+  document.getElementById("lang-seg").addEventListener("click", function (ev) {
+    var b = ev.target.closest("[data-lang]");
+    if (!b || b.classList.contains("on")) return;
+    var t = guideHref(SELF_GUIDE, b.getAttribute("data-lang"));
+    if (t) location.href = t;
+  });
+  document.querySelectorAll("a.xguide").forEach(function (a) {
+    var t = guideHref(a.getAttribute("data-guide"), SELF_LANG);
+    if (t) a.setAttribute("href", t);
+  });
+
+  /* ============ 进度聚合 ============ */
+  var GUIDES = {
+    vllm:     { key: "vllm-study-progress", total: 32 },
+    sglang:   { key: "sgl-study-progress",  total: 30 },
+    trtllm:   { key: "trt-study-progress",  total: 25 },
+    llamacpp: { key: "lcpp-study-progress", total: 25 }
+  };
+  Object.keys(GUIDES).forEach(function (gid) {
+    var g = GUIDES[gid], done = 0;
+    try {
+      var data = JSON.parse(localStorage.getItem(g.key)) || {};
+      Object.keys(data).forEach(function (ch) {
+        (data[ch] || []).forEach(function (v) { if (v) done++; });
+      });
+    } catch (e) {}
+    var bar = document.querySelector('[data-pbar="' + gid + '"]');
+    var label = document.querySelector('[data-plabel="' + gid + '"]');
+    if (bar) bar.style.width = Math.min(100, Math.round(done / g.total * 100)) + "%";
+    if (label) label.textContent = done > 0 ? ("已完成 " + done + " / " + g.total) : "尚未开始 · " + g.total + " 项清单";
+  });
+
+  /* ============ 氛围动画 ============ */
+  (function () {
+    var grid = document.getElementById("hero-grid");
+    if (!grid) return;
+    var N = 72, cells = [];
+    for (var j = 0; j < N; j++) {
+      var d = document.createElement("i");
+      grid.appendChild(d); cells.push(d);
+    }
+    var seed = 42;
+    function rnd() { seed = (seed * 1664525 + 1013904223) >>> 0; return seed / 4294967296; }
+    var colors = ["gold", "teal", "purple"];
+    for (var t0 = 0; t0 < 26; t0++) cells[Math.floor(rnd() * N)].className = colors[Math.floor(rnd() * 3)];
+    if (REDUCED) return;
+    setInterval(function () {
+      if (document.hidden) return;
+      for (var k = 0; k < 3; k++) {
+        var i = Math.floor(rnd() * N);
+        cells[i].className = rnd() < 0.42 ? "" : colors[Math.floor(rnd() * 3)];
+      }
+    }, 700);
+  })();
+})();
+</script>

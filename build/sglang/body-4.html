@@ -1,0 +1,104 @@
+<!-- ================================================================
+     0x04 第 4 章 · 前端 DSL
+================================================================ -->
+<section class="stage" id="c4">
+  <header class="stage-head">
+    <div class="wrap">
+      <p class="eyebrow">Chapter 4 · 0x04 · Frontend DSL</p>
+      <h1>前端 DSL：把「程序」交给推理引擎</h1>
+      <div class="stage-meta">
+        <span>建议时长 <b>3 天</b></span>
+        <span>产出 <b>用 fork/join 写一个并行评估程序并观察缓存复用</b></span>
+      </div>
+    </div>
+  </header>
+
+  <div class="wrap">
+    <div class="toc">
+      <p class="toc-title">本章内容</p>
+      <ol>
+        <li><a href="#c4-1"><span class="tno">4.1</span>四个原语：gen、select、fork、join</a></li>
+        <li><a href="#c4-2"><span class="tno">4.2</span>程序即图：运行时看见结构后能做什么</a></li>
+        <li><a href="#c4-3"><span class="tno">4.3</span>何时用 DSL，何时用 OpenAI API</a></li>
+      </ol>
+    </div>
+
+    <p class="lead">SGLang 的「SG」部分常被吞吐光环掩盖，但它是理解这个项目的钥匙：<strong>如果调用方能把多步生成表达成程序，运行时就能对整棵调用树做全局优化</strong>——第 2 章的树缓存与第 3 章的跳步解码，都是为这类程序准备的执行引擎。</p>
+
+    <h2 id="c4-1"><span class="hnum">4.1</span>四个原语：gen、select、fork、join</h2>
+    <p class="code-cap">python · 一个带分叉的评估程序</p>
+    <pre class="code"><code><span class="kw">import</span> sglang <span class="kw">as</span> sgl
+
+<span class="kw">@sgl.function</span>
+<span class="kw">def</span> essay_judge(s, essay):
+    s += sgl.system(<span class="st">"你是一位严格的作文评委。"</span>)
+    s += sgl.user(<span class="st">"请评估这篇作文：\n"</span> + essay)
+    <span class="cm"># fork：从同一上下文分出 3 个并行分支——共享的前缀 KV 只算一份</span>
+    forks = s.fork(<span class="st">3</span>)
+    dims = [<span class="st">"立意"</span>, <span class="st">"结构"</span>, <span class="st">"文采"</span>]
+    <span class="kw">for</span> f, dim <span class="kw">in</span> zip(forks, dims):
+        f += sgl.user(<span class="st">f"只就「{dim}」打分并给一句理由。"</span>)
+        f += sgl.assistant(sgl.gen(<span class="st">"score"</span>, max_tokens=<span class="st">64</span>))
+    forks.join()                          <span class="cm"># 等三个分支完成</span>
+    <span class="cm"># select：让模型在有限选项中选择——按各选项的 logprob 比较，不靠自由生成</span>
+    s += sgl.user(<span class="st">"综合以上，给出最终评级。"</span>)
+    s += sgl.assistant(sgl.select(<span class="st">"grade"</span>, choices=[<span class="st">"优"</span>, <span class="st">"良"</span>, <span class="st">"中"</span>, <span class="st">"差"</span>]))
+
+state = essay_judge.run(essay=<span class="st">"……"</span>)
+print(state[<span class="st">"grade"</span>], state[<span class="st">"score"</span>])   <span class="cm"># 按名字取各 gen 的结果</span>
+<span class="cm"># 批量执行：essay_judge.run_batch([{"essay": e} for e in essays])</span></code></pre>
+    <ul>
+      <li><strong><code>gen(name, ...)</code></strong>：在当前位置让模型生成，结果存进 state 的命名槽位；可带 <code>regex=</code> / <code>json_schema=</code> 约束（直通第 3 章的压缩 FSM）。</li>
+      <li><strong><code>select(name, choices)</code></strong>：不是「生成再解析」，而是分别计算各候选的对数似然取最优——分类/评级任务既稳又省 token。</li>
+      <li><strong><code>fork(n)</code> / <code>join()</code></strong>：从当前状态分出 n 条分支并行推进。分支共享的历史在 radix tree 里就是<strong>同一条父路径</strong>——共享 KV 零拷贝，这是 DSL 与 RadixAttention 的合谋。</li>
+      <li><strong><code>run_batch</code></strong>：同一程序对一批输入并行执行；配合 LPM 调度，同模板的请求天然扎堆命中缓存。</li>
+    </ul>
+
+    <h2 id="c4-2"><span class="hnum">4.2</span>程序即图：运行时看见结构后能做什么</h2>
+    <p>把上面的程序画出来是一棵树：system+essay 是树干，三个评分分支是枝条，最终评级接在主干上。对比「用 OpenAI API 手写 4 次独立调用」——语义相同，但运行时<strong>看不见</strong>调用间的关系，四次请求各自 prefill 完整前缀。DSL 让结构显式化后，运行时至少做三件事：</p>
+    <ul>
+      <li><strong>前缀零重算</strong>：fork 的分支直接挂在父路径下（第 2 章），树干 KV 一份三用；实测 few-shot + 多分支负载可省 50%+ 的 prefill 计算。</li>
+      <li><strong>分支并行组批</strong>：三个分支进同一个 continuous batch 并行 decode，而不是串行三轮。</li>
+      <li><strong>约束下推</strong>：<code>select</code>/<code>regex</code> 在引擎内用 logprob 比较与 FSM 执行，避免「生成→解析→重试」的应用层循环。</li>
+    </ul>
+    <details class="deep">
+      <summary>深入：论文里的「LLM 程序」视角与解释器实现</summary>
+      <div class="deep-body">
+        <p><a class="ref" href="https://arxiv.org/abs/2312.07104">SGLang 论文</a>把这套 DSL 形式化为「结构化语言模型程序」：前端把 Python 函数解释成原语流（<code>python/sglang/lang/</code> 的 interpreter/IR），后端 runtime 接收原语并调度执行。论文的三大优化——RadixAttention、压缩 FSM、API 投机执行（对闭源 API 后端预取多步生成）——分别对应本指南第 2、3 章与一个较少人知的第三招。前端与后端解耦：同一程序可跑在本地 SGLang runtime，也可切到 OpenAI API 后端（此时树缓存优化自然失效，只保留编程模型）。今天多数人把 SGLang 当纯 server 用（OpenAI 接口），DSL 更多活跃在评测框架与 agent 研究里——但理解它，才能理解这个引擎为什么长成这样。</p>
+      </div>
+    </details>
+
+    <h2 id="c4-3"><span class="hnum">4.3</span>何时用 DSL，何时用 OpenAI API</h2>
+    <div class="table-scroll">
+      <table>
+        <thead><tr><th>场景</th><th>建议</th><th>原因</th></tr></thead>
+        <tbody>
+          <tr><td>已有系统对接、单轮补全</td><td>OpenAI API</td><td>零改造成本；radix 缓存对重复前缀照样生效</td></tr>
+          <tr><td>评测流水线（同模板 × 千样本）</td><td>DSL + run_batch</td><td>模板前缀全量复用 + LPM 扎堆，吞吐差距可观</td></tr>
+          <tr><td>多分支 agent / self-consistency</td><td>DSL + fork</td><td>分支共享 KV 零拷贝，OpenAI API 表达不了</td></tr>
+          <tr><td>重 JSON 抽取</td><td>两者皆可 + 约束参数</td><td>关键是把 schema 交给引擎（压缩 FSM），入口形式次要</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p>实践提示：即使全程只用 OpenAI 接口，<strong>把「稳定模板在前、变量在后」的 prompt 纪律执行好</strong>（与 <a class="xguide" href="vllm.html" data-guide="vllm" data-hash="#c3-6">vLLM §3.6</a> 同一条纪律），radix 缓存的收益就能吃到大半——DSL 是锦上添花的表达力，不是收益的唯一入口。</p>
+
+    <div class="notes" data-notes="c4">
+      <p class="cl-title">第 4 章 · 我的笔记</p>
+      <textarea placeholder="记下你的理解、疑问、实验数据……内容自动保存在本机浏览器，可在左侧「导出笔记」一键导出为 Markdown。"></textarea>
+    </div>
+
+    <div class="checklist" data-stage="c4">
+      <p class="cl-title">第 4 章 · 完成清单</p>
+      <label class="check-item"><input type="checkbox"><span>能解释四个原语各自的语义与实现方式（尤其 select 的 logprob 比较）</span></label>
+      <label class="check-item"><input type="checkbox"><span>跑通一个 fork/join 程序，用 /generate 的 cached_tokens 验证分支共享</span></label>
+      <label class="check-item"><input type="checkbox"><span>能画出「程序即树」与 radix tree 的对应关系</span></label>
+      <label class="check-item"><input type="checkbox"><span>能对四类场景给出 DSL vs OpenAI API 的选择建议</span></label>
+      <label class="check-item"><input type="checkbox"><span>读过论文第 2~3 节，能说出「API 投机执行」是什么</span></label>
+    </div>
+
+    <div class="pager">
+      <button data-goto="c3"><small>← 0x03</small>第 3 章 · 调度与执行</button>
+      <button class="next" data-goto="c5"><small>0x05 →</small>第 5 章 · 源码结构</button>
+    </div>
+  </div>
+</section>

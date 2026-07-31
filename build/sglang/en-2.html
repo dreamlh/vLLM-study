@@ -1,0 +1,163 @@
+<!-- ================================================================
+     0x02 Chapter 2 · RadixAttention
+================================================================ -->
+<section class="stage" id="c2">
+  <header class="stage-head">
+    <div class="wrap">
+      <p class="eyebrow">Chapter 2 · 0x02 · RadixAttention</p>
+      <h1>RadixAttention: growing the prefix cache into a tree</h1>
+      <div class="stage-meta">
+        <span>Suggested time <b>1 week</b></span>
+        <span>Outcome <b>explain both designs' trade-offs against vLLM's hash chain</b></span>
+      </div>
+    </div>
+  </header>
+
+  <div class="wrap">
+    <div class="toc">
+      <p class="toc-title">In this chapter</p>
+      <ol>
+        <li><a href="#c2-1"><span class="tno">2.1</span>From chain to tree: why change the data structure</a></li>
+        <li><a href="#c2-2"><span class="tno">2.2</span>The structure: nodes, edges, and two bookkeeping pools</a></li>
+        <li><a href="#c2-3"><span class="tno">2.3</span>Four operations: match, insert, split, evict</a></li>
+        <li><a href="#c2-4"><span class="tno">2.4</span>Cache-aware scheduling: the queue sees the tree</a></li>
+        <li><a href="#c2-5"><span class="tno">2.5</span>Versus vLLM: every trade-off in one table</a></li>
+      </ol>
+    </div>
+
+    <p class="lead">Both engines must answer the same questions: <strong>how do you quickly know whether a new request's prefix was already computed, how do you share it safely, and who gets dropped when memory runs out?</strong> vLLM flattens the structure into a hash table (<a class="xguide" href="vllm-en.html" data-guide="vllm" data-hash="#c3-6">vLLM guide §3.6</a>); SGLang keeps the structure itself — a <strong>radix tree</strong>. This chapter takes the tree apart operation by operation.</p>
+
+    <h2 id="c2-1"><span class="hnum">2.1</span>From chain to tree: why change the data structure</h2>
+    <p>Recall the hash chain's two built-in limits: ① <strong>block granularity</strong> — hits come in whole 16-token blocks, and the part of a prefix that ends mid-block is wasted; ② <strong>linear prefixes only</strong> — the cache stores "chains"; when two requests share 100 tokens then diverge, the table sees the shared span but cannot express the fork, and eviction is blockwise LRU with no way to reason about subtrees.</p>
+    <p>SGLang's target workloads (LLM programs) are tree-shaped by nature: N questions hanging under one few-shot template, chats deepening turn by turn, self-consistency forking five samples at once, agents trying multiple tool branches over the same context. <strong>Store tree-shaped things in a tree</strong>, and three benefits appear immediately:</p>
+    <ul>
+      <li><strong>Token-level granularity</strong>: matching stops at any token position (edges can split anywhere), unconstrained by block boundaries — however long the shared prefix is, all of it is reused.</li>
+      <li><strong>Visible structure</strong>: the scheduler can ask "how deep does this request match the tree?", giving rise to cache-aware scheduling (§2.4); eviction works on leaves and naturally protects internal nodes shared by many.</li>
+      <li><strong>Free forking</strong>: forked branches are sibling leaves under one parent — the shared span is stored once, often without even needing copy-on-write (parents are read-only).</li>
+    </ul>
+    <p>And the price, stated up front: the tree is a <strong>globally mutable structure</strong> — match, insert, and evict all modify it, more complex than "look up a lock-free dict"; admission walks the tree in O(prefix length) versus the chain's O(block count) dict lookups (both fast enough in practice, different constants). The full bill is settled in §2.5.</p>
+
+    <h2 id="c2-2"><span class="hnum">2.2</span>The structure: nodes, edges, and two bookkeeping pools</h2>
+    <div class="fig">
+      <svg viewBox="0 0 680 300" role="img" aria-label="Radix tree structure: edges carry token spans, nodes point into the KV pool">
+        <rect x="280" y="16" width="120" height="34" rx="8" class="svg-box"/>
+        <text x="340" y="38" text-anchor="middle" class="svg-label">root</text>
+        <path class="svg-arrow" d="M310 52 L 170 84"/>
+        <path class="svg-arrow" d="M370 52 L 510 84"/>
+        <rect x="80" y="88" width="180" height="40" rx="8" fill="var(--gold)" opacity=".85"/>
+        <text x="170" y="106" text-anchor="middle" class="svg-small" fill="#1A1205">"You are a weather bot…"</text>
+        <text x="170" y="121" text-anchor="middle" class="svg-small" fill="#1A1205">ref=3 · KV @ pool[0:48]</text>
+        <rect x="430" y="88" width="160" height="40" rx="8" fill="var(--teal)" opacity=".85"/>
+        <text x="510" y="106" text-anchor="middle" class="svg-small" fill="#fff">"Translate the following…"</text>
+        <text x="510" y="121" text-anchor="middle" class="svg-small" fill="#fff">ref=1 · KV @ pool[48:80]</text>
+        <path class="svg-arrow" d="M120 132 L 96 164"/>
+        <path class="svg-arrow" d="M170 132 L 170 164"/>
+        <path class="svg-arrow" d="M226 132 L 250 164"/>
+        <rect x="40" y="168" width="110" height="36" rx="8" class="svg-box"/>
+        <text x="95" y="184" text-anchor="middle" class="svg-small">"Beijing tmrw"</text>
+        <text x="95" y="198" text-anchor="middle" class="svg-small">ref=1</text>
+        <rect x="160" y="168" width="90" height="36" rx="8" class="svg-box"/>
+        <text x="205" y="184" text-anchor="middle" class="svg-small">"Shanghai"</text>
+        <text x="205" y="198" text-anchor="middle" class="svg-small">ref=0 · evictable</text>
+        <rect x="260" y="168" width="100" height="36" rx="8" class="svg-box"/>
+        <text x="310" y="184" text-anchor="middle" class="svg-small">"Guangzhou"</text>
+        <text x="310" y="198" text-anchor="middle" class="svg-small">ref=1</text>
+        <text x="20" y="240" class="svg-small">· Edges carry token spans, not single tokens — a radix (compressed) tree, not a plain trie</text>
+        <text x="20" y="260" class="svg-small">· A node records: its span's KV pool position, a ref count, last-access time (LRU)</text>
+        <text x="20" y="280" class="svg-small">· 3 weather requests share the gold parent (one KV, ref=3); ref=0 leaves are evictable</text>
+      </svg>
+      <p class="fig-cap"><b>The tree is only an index; the KV itself lives in pools.</b> SGLang keeps two bookkeeping tables: <code>token_to_kv_pool</code> holds every token's KV (the big pool) and <code>req_to_token_pool</code> maps each request to its tokens' positions. Tree nodes hold <strong>ranges of pool positions</strong> — a hit splices those positions into the new request's mapping, much like vLLM's "page table points at physical blocks", but at token granularity (early implementations literally used page_size = 1; larger pages were added later for paged kernels).</p>
+    </div>
+
+    <h2 id="c2-3"><span class="hnum">2.3</span>Four operations: match, insert, split, evict</h2>
+    <p>The whole of RadixAttention runs on four operations. Play first, read after:</p>
+
+    <div class="demo">
+      <div class="demo-head">
+        <span class="demo-title">Animation · A radix tree grows, hits, splits, and evicts</span>
+        <div class="demo-controls">
+          <button class="btn primary" data-anim="radix">Play</button>
+        </div>
+      </div>
+      <p class="demo-sub">Four requests arrive in turn. Watch: requests 2 and 3 walk the tree by <strong>longest prefix match</strong> (gold flash = hit, KV reused); request 4 shares only half of an existing edge, triggering a <strong>node split</strong>; finally memory tightens and the LRU leaf gets <strong>evicted</strong>. Indentation = parent/child.</p>
+      <div id="anim-radix"></div>
+      <div class="legend">
+        <span><i style="background:var(--teal)"></i>newly computed, inserted</span>
+        <span><i style="background:var(--gold)"></i>prefix hit (KV reused)</span>
+        <span><i style="background:var(--purple)"></i>created by a split</span>
+        <span><i style="background:var(--line)"></i>evicted</span>
+      </div>
+    </div>
+
+    <ul>
+      <li><strong>Match (match_prefix)</strong>: walk the new request's tokens edge by edge from the root until the first mismatch. Every node on the hit path gets <code>ref+1</code> and a fresh access time; the hit span's KV positions splice into the request's mapping, and prefill starts from the mismatch point — same idea as vLLM's "start from the first missed block", but the boundary can fall on any token.</li>
+      <li><strong>Insert</strong>: when a request finishes (or completes prefill), its newly computed span is hung under the mismatch point as a new edge/node.</li>
+      <li><strong>Split</strong>: when the mismatch lands <strong>mid-edge</strong> (existing edge "ABCD", new prefix "ABX"), cut the edge into "AB"→"CD" and hang the new branch "X" under "AB". This is how a radix tree stays compact — and where token-level granularity comes from.</li>
+      <li><strong>Evict</strong>: when the KV pool runs short, free the <strong>least-recently-accessed</strong> leaves with <code>ref=0</code> (returning their pool positions); internal nodes with children or references are untouchable — the structure protects heavily shared prefixes for free. Compare vLLM's free-queue LRU (block-level, structure-blind): the tree gets "protect the shared" as a built-in.</li>
+    </ul>
+    <details class="deep">
+      <summary>Deep dive: the ref-count lifecycle — how running requests pin their paths</summary>
+      <div class="deep-body">
+        <p>A request's effect on the tree, cradle to grave: on match, the whole hit path gets <code>ref+1</code> (pinned — can't be evicted mid-flight); while running, its newly generated tokens live only in its own <code>req_to_token_pool</code> row; on finish, the full sequence is inserted back into the tree (for future reuse) and the path gets <code>ref-1</code>. So at any moment: <code>ref&gt;0</code> nodes = an active request leans on them; <code>ref=0</code> leaves = pure cache, evictable. To verify in source: <code>python/sglang/srt/mem_cache/radix_cache.py</code> — <code>match_prefix / insert / evict / inc_lock_ref / dec_lock_ref</code>; Chapter 5 gives the reading route. Note eviction's unit is "the node's whole span" — one eviction may free dozens of tokens' KV at once, chunkier than block-by-block reclamation.</p>
+      </div>
+    </details>
+
+    <h2 id="c2-4"><span class="hnum">2.4</span>Cache-aware scheduling: the queue sees the tree</h2>
+    <p>The tree's second dividend: while queueing, the scheduler can ask "<strong>who matches the current tree deepest?</strong>" SGLang's default policy <code>lpm</code> (longest prefix match) processes the waiting queue in <strong>descending match length</strong> — same-prefix requests cluster together and keep hitting the still-warm KV; under FCFS, requests with different prefixes interleave and the cache thrashes back and forth between them.</p>
+
+    <div class="demo">
+      <div class="demo-head">
+        <span class="demo-title">Animation · FCFS vs cache-aware (LPM): same requests, two queues</span>
+        <div class="demo-controls">
+          <button class="btn primary" data-anim="csched">Play</button>
+        </div>
+      </div>
+      <p class="demo-sub">Four requests interleave on arrival: A1 and B1 carry different prefixes; A2 shares A1's, B2 shares B1's. Assume memory fits only one prefix's cache. First half, FCFS — the cache thrashes, zero hits. Second half, LPM reorders (A's together, B's together) — each latecomer hits once.</p>
+      <div id="anim-csched"></div>
+      <div class="legend">
+        <span><i style="background:var(--gold)"></i>prefix P1 (the A requests)</span>
+        <span><i style="background:var(--teal)"></i>prefix P2 (the B requests)</span>
+        <span><i style="background:var(--green)"></i>cache hit</span>
+        <span><i style="background:var(--red)"></i>thrash, recompute</span>
+      </div>
+    </div>
+
+    <p>The paper's ablation shows cache-aware scheduling lifting hit rates from "luck" to near-optimal; in production the same idea climbs to the cluster layer — the sglang-router routes across DP replicas by "whose tree matches this request deepest" (§6.2). Fairness gets a backstop through aging: long-waiting requests gain priority so cold-prefix traffic never starves. <strong>vs vLLM</strong>: vLLM schedules FCFS/priority, cache-blind, and leaves cross-replica affinity to external gateways (<a class="xguide" href="vllm-en.html" data-guide="vllm" data-hash="#c6-4">vLLM guide §6.4</a>) — SGLang builds that intelligence into the engine and its official router.</p>
+
+    <h2 id="c2-5"><span class="hnum">2.5</span>Versus vLLM: every trade-off in one table</h2>
+    <div class="table-scroll">
+      <table>
+        <thead><tr><th>Dimension</th><th>SGLang · radix tree</th><th>vLLM · hash chain</th></tr></thead>
+        <tbody>
+          <tr><td>Hit granularity</td><td>any token position (edges split)</td><td>whole 16-token blocks</td></tr>
+          <tr><td>Lookup</td><td>tree walk from root, O(prefix len)</td><td>per-block hash lookups, O(block count)</td></tr>
+          <tr><td>Structure</td><td>native forks/sharing; can reason over subtrees</td><td>flat table, no structural information</td></tr>
+          <tr><td>Eviction</td><td>leaf LRU; shared internal nodes protected by construction</td><td>free-queue LRU (block level)</td></tr>
+          <tr><td>Scheduler link</td><td>LPM cache-aware queueing + cache-aware DP routing</td><td>cache-blind scheduling; affinity via external routing</td></tr>
+          <tr><td>Implementation</td><td>globally mutable tree; heavier locking/refs</td><td>dict + linked list; minimal, "zero-overhead" pledge</td></tr>
+          <tr><td>Multi-tenant isolation</td><td>namespaces/salts partition the tree (same idea as cache_salt)</td><td>cache_salt in the hash (<a class="xguide" href="vllm-en.html" data-guide="vllm" data-hash="#c3-6">§3.6.3</a>)</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p>Compressed to one line: <strong>the tree buys finer granularity and visible structure with implementation complexity; the table buys radical simplicity and zero overhead with coarser hits.</strong> The heavier and more tree-shaped your prefixes, the more the tree side pays; on flat traffic the gap shrinks into noise. That's why neither project "stole" the other's answer — they optimized for different workload assumptions.</p>
+
+    <div class="notes" data-notes="c2">
+      <p class="cl-title">Chapter 2 · My notes</p>
+      <textarea placeholder="Your takeaways, questions, experiment data… auto-saved in this browser; export everything as Markdown from the sidebar."></textarea>
+    </div>
+
+    <div class="checklist" data-stage="c2">
+      <p class="cl-title">Chapter 2 · Checklist</p>
+      <label class="check-item"><input type="checkbox"><span>Can draw the radix tree: edges carrying token spans, nodes recording KV position/ref/access time</span></label>
+      <label class="check-item"><input type="checkbox"><span>Can demonstrate all four operations, especially a mid-edge mismatch triggering a split</span></label>
+      <label class="check-item"><input type="checkbox"><span>Can explain how ref counts pin active paths and why eviction touches only ref=0 leaves</span></label>
+      <label class="check-item"><input type="checkbox"><span>Can explain why LPM raises hit rates and what backstops fairness</span></label>
+      <label class="check-item"><input type="checkbox"><span>Can recite 5+ dimensions of the tree-vs-chain trade-off without the table</span></label>
+    </div>
+
+    <div class="pager">
+      <button data-goto="c1"><small>← 0x01</small>Ch. 1 · Positioning &amp; Hands-on</button>
+      <button class="next" data-goto="c3"><small>0x03 →</small>Ch. 3 · Scheduling &amp; Execution</button>
+    </div>
+  </div>
+</section>

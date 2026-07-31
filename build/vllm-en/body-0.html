@@ -1,0 +1,143 @@
+<div class="shell">
+<nav class="rail" id="rail">
+  <div class="rail-logo"><b>vLLM</b><span class="dot">·</span>study <span style="opacity:.6">/ study guide</span></div>
+  <a class="nav-item" id="nav-hub" href="en.html" style="text-decoration:none">
+    <span class="nav-addr">⌂</span>
+    <span><span class="nav-label">Study Hub · All guides</span></span>
+  </a>
+  <button class="nav-item active" data-goto="s-home">
+    <span class="nav-addr">0x00</span>
+    <span><span class="nav-label">Overview · Book Map</span></span>
+  </button>
+  <button class="nav-item" data-goto="c1">
+    <span class="nav-addr">0x01</span>
+    <span><span class="nav-label">Ch. 1 · Prerequisites</span><span class="nav-blocks" data-blocks="c1"></span></span>
+  </button>
+  <button class="nav-item" data-goto="c2">
+    <span class="nav-addr">0x02</span>
+    <span><span class="nav-label">Ch. 2 · Hands On</span><span class="nav-blocks" data-blocks="c2"></span></span>
+  </button>
+  <button class="nav-item" data-goto="c3">
+    <span class="nav-addr">0x03</span>
+    <span><span class="nav-label">Ch. 3 · Memory &amp; Scheduling</span><span class="nav-blocks" data-blocks="c3"></span></span>
+  </button>
+  <button class="nav-item" data-goto="c4">
+    <span class="nav-addr">0x04</span>
+    <span><span class="nav-label">Ch. 4 · Inference Acceleration</span><span class="nav-blocks" data-blocks="c4"></span></span>
+  </button>
+  <button class="nav-item" data-goto="c5">
+    <span class="nav-addr">0x05</span>
+    <span><span class="nav-label">Ch. 5 · Source Deep Dive</span><span class="nav-blocks" data-blocks="c5"></span></span>
+  </button>
+  <button class="nav-item" data-goto="c6">
+    <span class="nav-addr">0x06</span>
+    <span><span class="nav-label">Ch. 6 · Distributed &amp; Production</span><span class="nav-blocks" data-blocks="c6"></span></span>
+  </button>
+  <button class="nav-item" data-goto="s-refs">
+    <span class="nav-addr">0x07</span>
+    <span><span class="nav-label">Appendix · References</span></span>
+  </button>
+  <div class="theme-seg" id="lang-seg" role="group" aria-label="Language">
+    <button data-lang="zh">中文</button>
+    <button data-lang="en" class="on">EN</button>
+  </div>
+  <div class="theme-seg" id="theme-seg" role="group" aria-label="Theme">
+    <button data-theme-set="auto">Auto</button>
+    <button data-theme-set="light">Light</button>
+    <button data-theme-set="dark">Dark</button>
+  </div>
+  <div class="rail-foot">
+    Progress <span class="total" id="progress-total">0 / 32</span><br>
+    Checklists and notes are saved in this browser.
+    <div class="rail-tools">
+      <button id="btn-export">Export notes ↓</button>
+      <button id="btn-clear-progress">Clear progress</button>
+      <button id="btn-clear-all">Clear all</button>
+    </div>
+  </div>
+</nav>
+
+<main>
+
+<!-- ================================================================
+     0x00 Overview
+================================================================ -->
+<section class="stage active" id="s-home">
+  <div class="wide hero">
+    <div class="hero-grid-wrap">
+      <div>
+        <p class="eyebrow">vLLM Study · A Six-Chapter Guide</p>
+        <h1>Learn vLLM from <br><span class="gold">user to source-level expert</span></h1>
+        <p class="lead">vLLM is the most widely used open-source LLM inference engine, born at UC Berkeley's Sky Computing Lab. This guide unfolds in six chapters: build physical intuition for inference performance, get hands-on, then master the core machinery in two chapters (memory &amp; scheduling / acceleration techniques), dive into the V1 engine source, and finally scale out to distributed and production practice. Every chapter is split into focused sections with interactive animations, diagrams, and paper references.</p>
+        <div class="chips">
+          <span class="chip">Based on <b>vLLM v0.26</b></span>
+          <span class="chip"><b>V1 engine</b> architecture</span>
+          <span class="chip">Updated <b>2026-07</b></span>
+        </div>
+      </div>
+      <div>
+        <div class="hero-grid" id="hero-grid" aria-hidden="true"></div>
+        <div class="hero-cap">Paged KV cache · ambient animation</div>
+      </div>
+    </div>
+  </div>
+
+  <div class="wide">
+    <h2 style="margin-top:36px; border-top:none; padding-top:0">Book Map</h2>
+    <p style="max-width:48rem">Each chapter opens with a <strong>section TOC</strong> and closes with a <strong>checklist of outcomes</strong> (checkable, auto-saved). Read in order if you can; if you already run vLLM, jumping straight to the mechanism animations in Chapter 3 works too.</p>
+    <div class="map-cards">
+      <button class="map-card" data-goto="c1">
+        <span class="mc-addr">0x01 · CH.1</span>
+        <span class="mc-title">Prerequisites</span>
+        <span class="mc-desc">The two phases of autoregressive inference, where the KV cache comes from and how big it is, MHA→GQA→MLA, GPU architecture, and the roofline model.</span>
+        <span class="mc-time">5 sections · 3~5 days</span>
+      </button>
+      <button class="map-card" data-goto="c2">
+        <span class="mc-addr">0x02 · CH.2</span>
+        <span class="mc-title">Hands On</span>
+        <span class="mc-desc">Install, the offline API and SamplingParams in depth, the full OpenAI-compatible server (structured output / tool calling / multimodal / LoRA), key flags one by one, benchmarking methodology, observability.</span>
+        <span class="mc-time">6 sections · 1~2 weeks</span>
+      </button>
+      <button class="map-card" data-goto="c3">
+        <span class="mc-addr">0x03 · CH.3</span>
+        <span class="mc-title">Memory &amp; Scheduling</span>
+        <span class="mc-desc">Quantifying fragmentation, how PagedAttention works and what it costs, continuous batching, the V1 unified scheduler and its token budget, chunked prefill, preemption, and prefix caching's hash chain.</span>
+        <span class="mc-time">6 sections · 2 weeks</span>
+      </button>
+      <button class="map-card" data-goto="c4">
+        <span class="mc-addr">0x04 · CH.4</span>
+        <span class="mc-title">Inference Acceleration</span>
+        <span class="mc-desc">The full speculative-decoding family (draft model / n-gram / Medusa / EAGLE / MTP) and what vLLM implements, quantization formats in depth (GPTQ / AWQ / FP8 / INT8), the attention-kernel ecosystem, CUDA Graphs and torch.compile.</span>
+        <span class="mc-time">4 sections · 2 weeks</span>
+      </button>
+      <button class="map-card" data-goto="c5">
+        <span class="mc-addr">0x05 · CH.5</span>
+        <span class="mc-title">Source Deep Dive</span>
+        <span class="mc-desc">The two-process architecture, the seven stations of a request's life, pseudocode-level readings of the Scheduler and KVCacheManager, the ModelRunner and persistent batch, model definitions and TP layers, reading methodology.</span>
+        <span class="mc-time">7 sections · 4~6 weeks</span>
+      </button>
+      <button class="map-card" data-goto="c6">
+        <span class="mc-addr">0x06 · CH.6</span>
+        <span class="mc-title">Distributed &amp; Production</span>
+        <span class="mc-desc">Profiling in practice, the communication bill of TP/PP/EP/DP, prefill-decode disaggregation and the KV-transfer ecosystem, production deployment and routing, engine comparisons, and your first PR to vLLM.</span>
+        <span class="mc-time">6 sections · ongoing</span>
+      </button>
+      <button class="map-card" data-goto="s-refs">
+        <span class="mc-addr">0x07 · REFS</span>
+        <span class="mc-title">Appendix · References</span>
+        <span class="mc-desc">A curated collection of papers, official docs, blogs, tools, and community resources, with priorities per chapter, plus a full glossary.</span>
+        <span class="mc-time">Consult anytime</span>
+      </button>
+    </div>
+
+    <div class="callout teal" style="max-width:48rem">
+      <p class="co-title">How to use this page</p>
+      <ul>
+        <li>Switch chapters via the left rail (top bar on mobile); each chapter TOC jumps to its sections. The theme buttons in the rail offer <strong>Auto / Light / Dark</strong>; the 中文/EN buttons switch language.</li>
+        <li>Each chapter ends with a <strong>checkable outcome list</strong> and a <strong>notes box</strong>; <strong>select any body text to attach an inline comment</strong> (gold highlight — click it to edit or delete). Checklists, notes and comments are saved in this browser; the bottom-left tools export everything as Markdown or clear it.</li>
+        <li>Terms with a <strong>dotted underline</strong> show an explanation on hover (or tap); the appendix has the full glossary. Every animation has a Play / Replay button — read alongside them.</li>
+        <li>Version note: vLLM moves fast (v0.26 as of 2026-07, roughly one minor release per month). This guide targets the <strong>V1 engine</strong>. The legacy V0 code was removed in 2025 — many older articles describe V0 (telltales: <code>LLMEngine.step()</code>, swap in/out, BlockSpaceManager); their concepts still help, their code paths don't.</li>
+      </ul>
+    </div>
+  </div>
+</section>

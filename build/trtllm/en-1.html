@@ -1,0 +1,97 @@
+<!-- ================================================================
+     0x01 Chapter 1 · Compilation Philosophy
+================================================================ -->
+<section class="stage" id="c1">
+  <header class="stage-head">
+    <div class="wrap">
+      <p class="eyebrow">Chapter 1 · 0x01 · Philosophy</p>
+      <h1>Compilation philosophy: optimize before you run</h1>
+      <div class="stage-meta">
+        <span>Suggested time <b>2~3 days</b></span>
+        <span>Outcome <b>draw the ecosystem stack; articulate "when compiling pays"</b></span>
+      </div>
+    </div>
+  </header>
+
+  <div class="wrap">
+    <div class="toc">
+      <p class="toc-title">In this chapter</p>
+      <ol>
+        <li><a href="#c1-1"><span class="tno">1.1</span>The spectrum: interpret ↔ compile</a></li>
+        <li><a href="#c1-2"><span class="tno">1.2</span>The full stack: CUDA to NIM</a></li>
+        <li><a href="#c1-3"><span class="tno">1.3</span>The 2025 pivot: why PyTorch became the default backend</a></li>
+      </ol>
+    </div>
+
+    <p class="lead">Everything vLLM and SGLang optimize happens at <strong>runtime</strong>: schedule when requests arrive, adapt when shapes change. TensorRT-LLM's lineage whispers another possibility: <strong>if the model, precision, GPU model, and batch range are all known in advance, why not pick every kernel optimally ahead of time?</strong> This chapter lays out the payoff, the price, and the 2025 self-correction.</p>
+
+    <h2 id="c1-1"><span class="hnum">1.1</span>The spectrum: interpret ↔ compile</h2>
+    <p>Place inference engines on a spectrum: at the left, "flexible and general" — PyTorch eager interpreting op by op; at the right, "utterly specialized" — a non-portable execution plan generated for one (model × precision × GPU × shape-range) combination. vLLM/SGLang stepped rightward with torch.compile and CUDA Graphs (<a class="xguide" href="vllm-en.html" data-guide="vllm" data-hash="#c4-4">vLLM §4.4</a>); TensorRT-LLM was born at the right end:</p>
+    <ul>
+      <li><strong>Graph-level optimization</strong>: transformations only whole-graph visibility permits — cross-op fusion, constant folding, global memory-layout planning (per-tensor layout choices, buffer reuse).</li>
+      <li><strong>Per-shape measured kernel selection (tactic tuning)</strong>: for one GEMM — cuBLAS, various CUTLASS tile configs, specialized kernels — who's fastest? <strong>Actually run and time them on the target GPU</strong>; the winner goes into the execution plan (Chapter 3's animation).</li>
+      <li><strong>Hardware features first</strong>: the FP8 Transformer Engine, Blackwell's FP4 tensor cores, TMA — new silicon's software lands in the TensorRT family first, open engines follow.</li>
+    </ul>
+    <p>The price is equally clear: <strong>compiling takes time</strong> (minutes to hours), the artifact is <strong>bound to hardware and configuration</strong> (new GPU model → rebuild), and <strong>flexibility suffers</strong> (new architectures and dynamic features adapt slowly). When does the bill favor you? <strong>Large fleets, stable models, chasing every percent</strong> — with thousands of GPUs on one model, a 3% throughput edge is dozens of GPUs of money; conversely, monthly model churn and shape-shifting traffic reward runtime agility instead.</p>
+
+    <h2 id="c1-2"><span class="hnum">1.2</span>The full stack: CUDA to NIM</h2>
+    <div class="fig">
+      <svg viewBox="0 0 680 330" role="img" aria-label="The NVIDIA inference stack: CUDA to NIM">
+        <rect x="40" y="270" width="600" height="40" rx="8" fill="var(--line)" opacity=".6"/>
+        <text x="340" y="295" text-anchor="middle" class="svg-label">CUDA · cuBLAS / CUTLASS / cuDNN (the operator bedrock)</text>
+        <rect x="40" y="218" width="600" height="40" rx="8" class="svg-box"/>
+        <text x="340" y="243" text-anchor="middle" class="svg-label">TensorRT (general DL compiler: graph optimization + tactic tuning)</text>
+        <rect x="40" y="166" width="600" height="40" rx="8" fill="var(--gold)" opacity=".85"/>
+        <text x="340" y="191" text-anchor="middle" class="svg-label" fill="#1A1205">TensorRT-LLM (LLM special: in-flight batching · paged KV · quant · parallel)</text>
+        <rect x="40" y="102" width="188" height="52" rx="8" class="svg-box"/>
+        <text x="134" y="124" text-anchor="middle" class="svg-label" font-size="12.5">trtllm-serve</text>
+        <text x="134" y="142" text-anchor="middle" class="svg-small">OpenAI-compatible · single node</text>
+        <rect x="246" y="102" width="188" height="52" rx="8" class="svg-box"/>
+        <text x="340" y="124" text-anchor="middle" class="svg-label" font-size="12.5">Triton Inference Server</text>
+        <text x="340" y="142" text-anchor="middle" class="svg-small">multi-framework gateway</text>
+        <rect x="452" y="102" width="188" height="52" rx="8" class="svg-box"/>
+        <text x="546" y="124" text-anchor="middle" class="svg-label" font-size="12.5">Dynamo</text>
+        <text x="546" y="142" text-anchor="middle" class="svg-small">distributed orch. · PD split</text>
+        <rect x="40" y="40" width="600" height="40" rx="8" fill="var(--teal)" opacity=".8"/>
+        <text x="340" y="65" text-anchor="middle" class="svg-label" fill="#fff">NIM (the whole stack, packaged as commercial containers)</text>
+        <path class="svg-arrow" d="M340 96 L 340 88"/>
+        <path class="svg-arrow" d="M340 162 L 340 158"/>
+        <path class="svg-arrow" d="M340 214 L 340 210"/>
+        <path class="svg-arrow" d="M340 266 L 340 262"/>
+        <text x="40" y="326" class="svg-small">· This guide = the gold layer; serving shapes in Ch. 5. Triton Server ≠ OpenAI's Triton</text>
+      </svg>
+      <p class="fig-cap"><b>Lineage:</b> TensorRT-LLM descends from FasterTransformer (NVIDIA's hand-written kernel library since 2019 — the pre-allocation memory baseline the vLLM paper trounced was its). Open-sourced in October 2023, TRT-LLM grafted FasterTransformer's kernel craft onto the TensorRT compiler stack and added in-flight batching plus paged KV — matching the runtime camp's scheduling while keeping the compiler camp's kernels.</p>
+    </div>
+
+    <h2 id="c1-3"><span class="hnum">1.3</span>The 2025 pivot: why PyTorch became the default backend</h2>
+    <p>Pure compilation has an increasingly painful weak spot: <strong>model velocity</strong>. Every new architecture (MLA, MoE variants, multimodality) first had to be rewritten in TRT-LLM's graph-definition API and coaxed through the compiler — trailing the open-source community by weeks was routine. NVIDIA's 2025 answer was <strong>refactor, not entrench</strong>: a PyTorch backend (from v0.17), promoted to <strong>default in 1.0</strong>:</p>
+    <ul>
+      <li><strong>Models defined directly as PyTorch modules</strong> — adaptation speed on par with vLLM; checkpoints load straight in;</li>
+      <li><strong>Performance by assembly, not whole-graph compilation</strong>: TRT-LLM's years of hand-written kernels (attention, GEMM, quant, comms) mount into the PyTorch graph as custom ops, plus CUDA Graphs and optional torch.compile — giving up whole-graph tactic tuning, keeping the kernel library's crown jewels;</li>
+      <li><strong>The runtime stays</strong>: in-flight batching, paged KV, and the scheduler in C++ serve both flows; the classic TRT-engine flow remains (contrast in Chapter 2) for "model frozen, squeeze the last drop" cases.</li>
+    </ul>
+    <div class="callout">
+      <p class="co-title">The industry signal worth remembering</p>
+      <p>In 2025 the three engines performed a curious <strong>convergence</strong>: vLLM/SGLang added compilation and graph capture (stepping right), TRT-LLM added PyTorch definitions (stepping left) — everyone parking near the same middle: <strong>runtime scheduling + compile-time kernels</strong>. The differences shrank from "architectural roads" to "kernel quality, ecosystem openness, hardware-feature cadence." See that, and engine comparison stops being tribal and becomes procurement.</p>
+    </div>
+
+    <div class="notes" data-notes="c1">
+      <p class="cl-title">Chapter 1 · My notes</p>
+      <textarea placeholder="Your takeaways, questions, experiment data… auto-saved in this browser; export everything as Markdown from the sidebar."></textarea>
+    </div>
+
+    <div class="checklist" data-stage="c1">
+      <p class="cl-title">Chapter 1 · Checklist</p>
+      <label class="check-item"><input type="checkbox"><span>Can state the compiler camp's three gains, three costs, and the "when it pays" test</span></label>
+      <label class="check-item"><input type="checkbox"><span>Can draw the CUDA-to-NIM stack and disambiguate the two "Tritons"</span></label>
+      <label class="check-item"><input type="checkbox"><span>Can tell the FasterTransformer → TRT-LLM lineage and each part's contribution</span></label>
+      <label class="check-item"><input type="checkbox"><span>Can explain "performance by assembly" vs whole-graph compilation</span></label>
+      <label class="check-item"><input type="checkbox"><span>Can retell the 2025 three-engine convergence and its implication</span></label>
+    </div>
+
+    <div class="pager">
+      <button data-goto="s-home"><small>← 0x00</small>Overview · Book Map</button>
+      <button class="next" data-goto="c2"><small>0x02 →</small>Ch. 2 · Hands-on, Two Flows</button>
+    </div>
+  </div>
+</section>

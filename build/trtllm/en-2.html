@@ -1,0 +1,110 @@
+<!-- ================================================================
+     0x02 Chapter 2 · Hands-on, Two Flows
+================================================================ -->
+<section class="stage" id="c2">
+  <header class="stage-head">
+    <div class="wrap">
+      <p class="eyebrow">Chapter 2 · 0x02 · Hands On</p>
+      <h1>Hands-on and the two flows: LLM API to trtllm-serve</h1>
+      <div class="stage-meta">
+        <span>Suggested time <b>3~5 days</b></span>
+        <span>Outcome <b>run both flows; compare cold start and throughput</b></span>
+      </div>
+    </div>
+  </header>
+
+  <div class="wrap">
+    <div class="toc">
+      <p class="toc-title">In this chapter</p>
+      <ol>
+        <li><a href="#c2-1"><span class="tno">2.1</span>Install and the LLM API</a></li>
+        <li><a href="#c2-2"><span class="tno">2.2</span>Two flows: PyTorch backend vs TRT engine</a></li>
+        <li><a href="#c2-3"><span class="tno">2.3</span>Key flags and trtllm-bench</a></li>
+      </ol>
+    </div>
+
+    <p class="lead">Getting started now feels almost identical to vLLM: pip install, a few lines of Python, an OpenAI-compatible server. The difference hides below the waterline — <strong>which execution flow you're on</strong>. Run both once to build the instinct for "when the compiled road is worth taking".</p>
+
+    <h2 id="c2-1"><span class="hnum">2.1</span>Install and the LLM API</h2>
+    <p class="code-cap">shell · two install routes (the NGC container bundles all CUDA deps)</p>
+    <pre class="code"><code><span class="cm"># route A: pip (host CUDA must match)</span>
+pip install tensorrt-llm
+
+<span class="cm"># route B: NGC container (recommended)</span>
+docker run --gpus all --ipc=host -it nvcr.io/nvidia/tensorrt-llm/release</code></pre>
+    <p class="code-cap">python · the LLM API — nearly isomorphic to vLLM's LLM class</p>
+    <pre class="code"><code><span class="kw">from</span> tensorrt_llm <span class="kw">import</span> LLM, SamplingParams
+
+<span class="cm"># defaults to the PyTorch backend: no engine build, HF checkpoint loads directly</span>
+llm = LLM(model=<span class="st">"Qwen/Qwen2.5-7B-Instruct"</span>)
+
+outs = llm.generate([<span class="st">"Explain tactic tuning in one sentence"</span>],
+                    SamplingParams(max_tokens=<span class="st">128</span>))
+print(outs[0].outputs[0].text)</code></pre>
+    <p class="code-cap">shell · the OpenAI-compatible server</p>
+    <pre class="code"><code>trtllm-serve Qwen/Qwen2.5-7B-Instruct --port <span class="st">8000</span>
+<span class="cm"># client code is byte-identical to vLLM/SGLang (just point base_url here)</span></code></pre>
+    <p>The three engines' entry APIs have converged to near-indistinguishability — Chapter 1's "convergence" seen from the user's chair. The differences reappear in the startup log: kernel-library loading, CUDA Graph capture, and (on the engine flow) build/deserialize timings.</p>
+
+    <h2 id="c2-2"><span class="hnum">2.2</span>Two flows: PyTorch backend vs TRT engine</h2>
+    <div class="table-scroll">
+      <table>
+        <thead><tr><th></th><th>PyTorch backend (default)</th><th>TRT engine flow (classic)</th></tr></thead>
+        <tbody>
+          <tr><td>Model source</td><td>HF checkpoint, loaded directly</td><td><code>trtllm-build</code> first (minutes~hours)</td></tr>
+          <tr><td>Performance from</td><td>hand-written kernels as custom ops + CUDA Graphs (optional torch.compile)</td><td>whole-graph optimization + per-shape tactic tuning (Ch. 3)</td></tr>
+          <tr><td>Flexibility</td><td>fast adaptation, good dynamism</td><td>bound to GPU model and build config; changes → rebuild</td></tr>
+          <tr><td>Cold start</td><td>seconds~minutes</td><td>build once, reuse many times; first time is expensive</td></tr>
+          <tr><td>Best for</td><td>the default for most scenarios</td><td>frozen models, huge scale, chasing the last few percent</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p class="code-cap">shell · the engine flow (do it once — feel the weight of "compiling")</p>
+    <pre class="code"><code><span class="cm"># 1. convert the checkpoint and build the engine (ON the target GPU — tactics are measured per card)</span>
+trtllm-build --checkpoint_dir ./qwen_ckpt --output_dir ./engine \
+  --max_batch_size <span class="st">64</span> --max_input_len <span class="st">4096</span> --max_seq_len <span class="st">8192</span>
+
+<span class="cm"># 2. serve from the engine (build parameters are runtime ceilings: requests beyond max_* are rejected)</span>
+trtllm-serve ./engine --port <span class="st">8000</span></code></pre>
+    <p>Note how the engine flow turns vLLM's "runtime parameters" into <strong>build-time ceilings</strong> — <code>max_batch_size / max_input_len</code> freeze at build; runtime may only stay within them. Compilation philosophy in the flesh: <strong>the narrower the declared shape range, the sharper the tactic choices — and the more flexibility you hand over.</strong></p>
+
+    <h2 id="c2-3"><span class="hnum">2.3</span>Key flags and trtllm-bench</h2>
+    <div class="table-scroll">
+      <table>
+        <thead><tr><th>Flag/concept</th><th>What it does</th><th>vLLM counterpart</th></tr></thead>
+        <tbody>
+          <tr><td><code>--kv_cache_free_gpu_memory_fraction</code></td><td>fraction of leftover GPU memory for KV</td><td>≈ <code>--gpu-memory-utilization</code></td></tr>
+          <tr><td><code>--max_batch_size / --max_num_tokens</code></td><td>concurrency and per-step token budget (build-time ceilings on the engine flow)</td><td>≈ <code>--max-num-seqs</code> / <code>--max-num-batched-tokens</code></td></tr>
+          <tr><td>chunked context</td><td>long-prompt chunking (default on)</td><td>= chunked prefill (<a class="xguide" href="vllm-en.html" data-guide="vllm" data-hash="#c3-5">vLLM §3.5</a>)</td></tr>
+          <tr><td>KV cache reuse</td><td>prefix reuse (block hashing)</td><td>= prefix caching (<a class="xguide" href="vllm-en.html" data-guide="vllm" data-hash="#c3-6">vLLM §3.6</a>)</td></tr>
+          <tr><td><code>--tp_size / --pp_size / --ep_size</code></td><td>tensor / pipeline / expert parallelism</td><td>same concepts (<a class="xguide" href="vllm-en.html" data-guide="vllm" data-hash="#c6-2">vLLM §6.2</a>)</td></tr>
+          <tr><td>scheduler policy</td><td>capacity-scheduler guard: GUARANTEED_NO_EVICT / MAX_UTILIZATION</td><td>≈ conservative-vs-aggressive preemption stance, made explicit</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p class="code-cap">shell · trtllm-bench — the official benchmarking suite (structured like vllm bench)</p>
+    <pre class="code"><code>trtllm-bench --model Qwen/Qwen2.5-7B-Instruct throughput \
+  --dataset ./dataset.jsonl
+<span class="cm"># also: latency mode, and build mode (sweeps build configs for the best engine)</span></code></pre>
+    <p>Suggested experiments: same model, same GPU — ① throughput on PyTorch backend vs engine flow (expect: engine slightly ahead, build time massively behind); ② rebuild the engine with <code>--max_num_tokens</code> halved and watch throughput move — feel "shape range traded for performance". The metric system is <a class="xguide" href="vllm-en.html" data-guide="vllm" data-hash="#c2-5">vLLM §2.5</a>, unchanged.</p>
+
+    <div class="notes" data-notes="c2">
+      <p class="cl-title">Chapter 2 · My notes</p>
+      <textarea placeholder="Your takeaways, questions, experiment data… auto-saved in this browser; export everything as Markdown from the sidebar."></textarea>
+    </div>
+
+    <div class="checklist" data-stage="c2">
+      <p class="cl-title">Chapter 2 · Checklist</p>
+      <label class="check-item"><input type="checkbox"><span>Ran a generation via the LLM API and an OpenAI call via trtllm-serve</span></label>
+      <label class="check-item"><input type="checkbox"><span>Completed one trtllm-build → deploy pass; recorded build time</span></label>
+      <label class="check-item"><input type="checkbox"><span>Can explain build-time ceilings vs runtime parameters and why</span></label>
+      <label class="check-item"><input type="checkbox"><span>Finished the two-flow throughput comparison</span></label>
+      <label class="check-item"><input type="checkbox"><span>Can map 5 TRT-LLM flags to vLLM counterparts</span></label>
+    </div>
+
+    <div class="pager">
+      <button data-goto="c1"><small>← 0x01</small>Ch. 1 · Compilation Philosophy</button>
+      <button class="next" data-goto="c3"><small>0x03 →</small>Ch. 3 · Compile &amp; Runtime</button>
+    </div>
+  </div>
+</section>
