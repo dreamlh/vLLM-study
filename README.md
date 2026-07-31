@@ -4,7 +4,7 @@
 
 Four deep-dive study guides for LLM inference engines, built to one standard, in Chinese and English.
 
-**在线阅读 / Live site**: https://dreamlh.github.io/vLLM-study/
+**在线阅读 / Live site**: https://zihan-zhang.net/vLLM-study/（亦可经 https://dreamlh.github.io/vLLM-study/ 访问）
 
 ## 内容 / Contents
 
